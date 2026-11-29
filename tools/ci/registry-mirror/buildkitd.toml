@@ -68,6 +68,10 @@
   # (BuildKit exports layers only), hence they keep the NVMe room. Same order as before over the total: contexts and
   # git checkouts above 20GB, image layers (LRU) above 26GB, anything above 34GB. retention/policy.json kailo-builder
   # keep_storage, kailo.env KAILO_BUILD_CACHE_LIMIT and the capacity budget's buildkit cap are 34GB too.
+  # 2026-11-29 (dedicated Kailo disk, WD SN850X 2T, tools/ci/kailo-storage): total 34GB -> 150GB, image layers above
+  # 100GB. The state moved off the shared system disk with everything else of Kailo; layers and cache mounts stay
+  # local again so a deploy neither re-runs apt / bun install nor recompiles. policy.json, KAILO_BUILD_CACHE_LIMIT and
+  # the capacity budget's buildkit cap are 150GB.
   [[worker.oci.gcpolicy]]
     filters = ["type==source.local"]
     maxUsedSpace = "20GB"
@@ -78,13 +82,13 @@
 
   [[worker.oci.gcpolicy]]
     filters = ["type==regular"]
-    maxUsedSpace = "26GB"
+    maxUsedSpace = "100GB"
 
   [[worker.oci.gcpolicy]]
     reservedSpace = "8GB"
-    maxUsedSpace = "34GB"
+    maxUsedSpace = "150GB"
 
   [[worker.oci.gcpolicy]]
     all = true
     reservedSpace = "8GB"
-    maxUsedSpace = "34GB"
+    maxUsedSpace = "150GB"

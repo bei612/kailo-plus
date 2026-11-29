@@ -10,7 +10,7 @@
 #   3. 根文件系统 noatime（在线 remount，并写入 fstab；回退：去掉 noatime 再 remount）。
 set -euo pipefail
 cmd=${1:-apply}
-disk=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE -T /var/lib/kailo-docker)" | head -n 1)
+disk=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE -T /var/lib/kailo-docker | sed 's/\[.*//')" | head -n 1)
 [ -b "$disk" ] || { echo "cannot resolve the disk of /var/lib/kailo-docker" >&2; exit 1; }
 majmin=$(lsblk -dno MAJ:MIN "$disk" | tr -d ' ')
 

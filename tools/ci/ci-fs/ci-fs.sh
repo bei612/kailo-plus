@@ -10,7 +10,7 @@
 #
 # Usage (CI node, as root or a user with sudo -n; from a checkout of kailo-plus):
 #   ci-fs.sh plan [SIZE]       read-only: image, use per tree, NVMe free space, what prepare needs, who uses ci-fs
-#   ci-fs.sh prepare [SIZE]    no impact on running jobs: sparse SIZE image ci-cache.new.xfs (default 150G), mkfs.xfs,
+#   ci-fs.sh prepare [SIZE]    no impact on running jobs: sparse SIZE image ci-cache.new.xfs (default 700G), mkfs.xfs,
 #                              mounted at ci-fs.new with prjquota, tree skeleton, project quotas, sccache copied (idle IO)
 #   ci-fs.sh switch            IDLE WINDOW (refuses otherwise): queue paused, no job, no kailo-dev-check container, nothing
 #                              using ci-fs; final sccache sync, unmount old binds + image, swap the files (old kept as
@@ -33,7 +33,7 @@ STATE=/var/lib/kailo-ci/ci-fs-migration          # fstab backup name of the swit
 PAUSED=/var/lib/kailo-ci/queue/paused
 CI_USER=${KAILO_CI_USER:-ubuntu}
 LIVE_RESERVE_GB=${LIVE_RESERVE_GB:-40}           # never prepare into the deployment's reserve (capacity.live_reserve)
-DEFAULT_SIZE=150G
+DEFAULT_SIZE=700G
 # The binds of /etc/fstab on top of ci-fs, in mount order (unmounted in reverse).
 BINDS=(/var/lib/kailo-ci/check-target/kailo-macro /var/lib/kailo-ci/sccache/kailo-macro
   /volumes/data/kailo/capacity/ci/check-cache/kailo-macro/sccache)
