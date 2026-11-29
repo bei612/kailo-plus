@@ -1,5 +1,5 @@
 {
-  "comment": "07 §2.1 热目录定时保留：直接子项 grace_seconds 内有活动、被进程或容器使用、或属于未结束的 CI 任务即保留；其余超过 max_idle_seconds 才删除；可选 max_bytes：超过上限按最久未用删除未被占用的子项；docker_build_cache：每轮 buildx prune --max-used-space（Kailo dockerd；keep_storage 是各 builder 的上限）；可选 lock：检查任务持有的 flock 文件，拿不到即跳过该根；OPS-01（2026-11-09）：kailo-macro 的缓存根在 4T 盘 /volumes/data/kailo/capacity/ci/check-cache/kailo-macro（cargo registry/git、Go 缓存等容量型数据），闲置 7 天才删子项；其中 sccache/ 与 bun/ 是从 NVMe bind mount 进来的随机读热点（CI-08：sccache 在 /var/lib/kailo-ci/sccache/kailo-macro，自身上限 CHECK_SCCACHE_SIZE=60G），node_modules 快照在 NVMe CHECK_NODE_MODULES_ROOT；旧 NVMe 根保留条目，目录删除后自动跳过；各 builder 的上限与各自 GC 策略的总上限一致（A-03 2026-11-14：低于它时每轮都会挤掉 apt/bun/cargo 缓存挂载）：OPS-04（2026-11-15）起镜像构建都走 kailo-builder（状态在 4T 盘，160GB，registry-mirror/buildkitd.toml），default builder（NVMe 上的 containerd 快照）10GB（kailo-docker/install.sh）；OPS-05（2026-11-16）：每轮结束把摘要写到 status_file（任务准入、check.sh 预检、环境重试与 kailo-dev-check 经 kailo-ci-cleanup.path 按需触发一轮并等它结束）；kailo-dev-check 的增量 target 在 ci-fs（每槽一个：dev-check/target 为槽 0，dev-check/slot-<i>/target 为槽 1–3，dev_check.slots），--test 的 test-target 同样每槽一个（dev-check[/slot-<i>]/test-target，20G 上限，dev_check.test_target_cap_gb 18G 先生效），持该槽的 dev-check.lock 时不动；superseded_images（2026-11-20）：Kailo dockerd 中 kailo/* 与 local/kailo-macro-* 的旧标签，不被任何容器（含已停止）使用、超过 min_age_seconds、且不在同仓库最新 keep_newest 个之内的每轮删除（每次部署都产生新标签，回滚目标保留）；2026-11-23 NVMe 预算：只有 main 跑 CI（11-15），dev-check 只留槽 0（target 15G、test-target 10G），槽 1–3 上限 1 GiB（脚本允许的最小值）；CI target 每槽 27G；kailo-builder 90GB（状态已回 NVMe；2026-11-24 由 60GB 提高，与 buildkitd.toml 总上限一致，Rust target 缓存挂载不再被 GC 挤掉）。编译缓存卷合计上限约 151G（dev-check 25 + CI 81 + sccache 45）；2026-11-28：镜像构建共享编译缓存（tools/ci/dep-cache 的 sccache WebDAV，4T 盘 dep-cache/sccache/data）上限 50 GiB、闲置 14 天，直接子项是 sccache 键的首字符分区（0–f），超限时整分区按最久未用删除；2026-11-29 NVMe 容量预算（config.json capacity，tools/ci/service/capacity.py）：CI 在 NVMe 上的各存储有上限且合计 235G（ci-fs 150G 硬上限 = 稳态上限 120G + 一个任务的增长 28G + XFS，kailo-builder 34GB，其余目录 51G），envguard 的 NVMe 准入线 = 40G 部署预留 + 各存储到上限的余量 + 8G，ci-fs 准入线 28G；只保留 1 个 CI 槽（slot2、slot3 上限 1 GiB），release 24G（实测 19G），kailo-dev-check target 12G（实测 10.1G）、test-target 28G（一次 --test 实测 28.4G，10G 上限使每次都冷编译），bun 缓存按 8G 上限保留，kailo-builder 34GB（镜像层全量导出到 4T 盘发布 registry 的 kailo-buildcache/*）；2026-11-29 Kailo 专用盘（WD SN850X 2T，tools/ci/kailo-storage）：Kailo 全部本地数据迁出系统盘，预算按 1.86T 重定：CI 两个槽（concurrency 2）各 55G、release 40G、kailo-dev-check 两个槽（target 30G、test-target 40G）、sccache 60G，ci-fs 镜像 700G；kailo-builder 150GB；bun 20G",
+  "comment": "07 §2.1 热目录定时保留：直接子项 grace_seconds 内有活动、被进程或容器使用、或属于未结束的 CI 任务即保留；其余超过 max_idle_seconds 才删除；可选 max_bytes：超过上限按最久未用删除未被占用的子项；docker_build_cache：每轮 buildx prune --max-used-space（Kailo dockerd；keep_storage 是各 builder 的上限）；可选 lock：检查任务持有的 flock 文件，拿不到即跳过该根；OPS-01（2026-11-09）：kailo-macro 的缓存根在 4T 盘 /volumes/data/kailo/capacity/ci/check-cache/kailo-macro（cargo registry/git、Go 缓存等容量型数据），闲置 7 天才删子项；其中 sccache/ 与 bun/ 是从 NVMe bind mount 进来的随机读热点（CI-08：sccache 在 /var/lib/kailo-ci/sccache/kailo-macro，自身上限 CHECK_SCCACHE_SIZE=60G），node_modules 快照在 NVMe CHECK_NODE_MODULES_ROOT；旧 NVMe 根保留条目，目录删除后自动跳过；各 builder 的上限与各自 GC 策略的总上限一致（A-03 2026-11-14：低于它时每轮都会挤掉 apt/bun/cargo 缓存挂载）：OPS-04（2026-11-15）起镜像构建都走 kailo-builder（状态在 4T 盘，160GB，registry-mirror/buildkitd.toml），default builder（NVMe 上的 containerd 快照）10GB（kailo-docker/install.sh）；OPS-05（2026-11-16）：每轮结束把摘要写到 status_file（任务准入、check.sh 预检、环境重试与 kailo-dev-check 经 kailo-ci-cleanup.path 按需触发一轮并等它结束）；kailo-dev-check 的增量 target 在 ci-fs（每槽一个：dev-check/target 为槽 0，dev-check/slot-<i>/target 为槽 1–3，dev_check.slots），--test 的 test-target 同样每槽一个（dev-check[/slot-<i>]/test-target，20G 上限，dev_check.test_target_cap_gb 18G 先生效），持该槽的 dev-check.lock 时不动；superseded_images（2026-11-20）：Kailo dockerd 中 kailo/* 与 local/kailo-macro-* 的旧标签，不被任何容器（含已停止）使用、超过 min_age_seconds、且不在同仓库最新 keep_newest 个之内的每轮删除（每次部署都产生新标签，回滚目标保留）；2026-11-23 NVMe 预算：只有 main 跑 CI（11-15），dev-check 只留槽 0（target 15G、test-target 10G），槽 1–3 上限 1 GiB（脚本允许的最小值）；CI target 每槽 27G；kailo-builder 90GB（状态已回 NVMe；2026-11-24 由 60GB 提高，与 buildkitd.toml 总上限一致，Rust target 缓存挂载不再被 GC 挤掉）。编译缓存卷合计上限约 151G（dev-check 25 + CI 81 + sccache 45）；2026-11-28：镜像构建共享编译缓存（tools/ci/dep-cache 的 sccache WebDAV，4T 盘 dep-cache/sccache/data）上限 50 GiB、闲置 14 天，直接子项是 sccache 键的首字符分区（0–f），超限时整分区按最久未用删除；2026-11-29 NVMe 容量预算（config.json capacity，tools/ci/service/capacity.py）：CI 在 NVMe 上的各存储有上限且合计 235G（ci-fs 150G 硬上限 = 稳态上限 120G + 一个任务的增长 28G + XFS，kailo-builder 34GB，其余目录 51G），envguard 的 NVMe 准入线 = 40G 部署预留 + 各存储到上限的余量 + 8G，ci-fs 准入线 28G；只保留 1 个 CI 槽（slot2、slot3 上限 1 GiB），release 24G（实测 19G），kailo-dev-check target 12G（实测 10.1G）、test-target 28G（一次 --test 实测 28.4G，10G 上限使每次都冷编译），bun 缓存按 8G 上限保留，kailo-builder 34GB（镜像层全量导出到 4T 盘发布 registry 的 kailo-buildcache/*）；2026-11-29 Kailo 专用盘（WD SN850X 2T，tools/ci/kailo-storage）：Kailo 全部本地数据迁出系统盘，预算按 1.86T 重定：CI 两个槽（concurrency 2）各 55G、release 40G、kailo-dev-check 两个槽（target 30G、test-target 40G）、sccache 60G，ci-fs 镜像 700G；kailo-builder 150GB；bun 20G；2026-11-29 kailo-dev-check 三个槽位（dev_check.slots 3，准入按预期峰值 admission_memory 12g）：slot-2 target 30G、test-target 40G",
   "grace_seconds": 7200,
   "ci_config": "/volumes/kailo/ci/config.json",
   "roots": [
@@ -78,7 +78,7 @@
     {
       "path": "/var/lib/kailo-ci/ci-fs/dev-check/slot-2/target",
       "max_idle_seconds": 259200,
-      "max_bytes": 1073741824,
+      "max_bytes": 32212254720,
       "lock": "/var/lib/kailo-ci/ci-fs/dev-check/slot-2/dev-check.lock"
     },
     {
@@ -102,7 +102,7 @@
     {
       "path": "/var/lib/kailo-ci/ci-fs/dev-check/slot-2/test-target",
       "max_idle_seconds": 259200,
-      "max_bytes": 1073741824,
+      "max_bytes": 42949672960,
       "lock": "/var/lib/kailo-ci/ci-fs/dev-check/slot-2/dev-check.lock"
     },
     {
@@ -179,8 +179,8 @@
           },
           {
             "path": "/var/lib/kailo-ci/ci-fs/dev-check",
-            "cap": "145G",
-            "role": "kailo-dev-check: two slots (dev_check.slots 2): a persistent checkout each, the incremental target capped at dev_check.target_cap_gb 30G and the --test target at dev_check.test_target_cap_gb 40G (inside ci-fs)"
+            "cap": "220G",
+            "role": "kailo-dev-check: three slots (dev_check.slots 3): a persistent checkout each, the incremental target capped at dev_check.target_cap_gb 30G and the --test target at dev_check.test_target_cap_gb 40G (inside ci-fs)"
           },
           {
             "path": "/var/lib/kailo-ci/node-modules/kailo-macro",

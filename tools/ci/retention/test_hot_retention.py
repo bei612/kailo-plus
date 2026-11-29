@@ -61,14 +61,14 @@ class Policy(unittest.TestCase):
         self.assertEqual(policy["grace_seconds"], 2 * HOUR)
         # Capacity budget on the dedicated Kailo disk (2026-11-29, WD SN850X 2T, config.json capacity): CI target slots
         # 1-2 at 55 GiB between jobs (slot 3 at the 1 GiB minimum, concurrency 2), the release build directory 40 GiB,
-        # kailo-dev-check slots 0-1 (target 30 GiB, test-target 40 GiB), its slots 2-3 at 1 GiB for both: 295 GiB of
+        # kailo-dev-check slots 0-2 (target 30 GiB, test-target 40 GiB), its slot 3 at 1 GiB for both: 363 GiB of
         # caps inside ci-fs; the real ones with sccache 60 GiB, two verifies' growth (2 x 35 GiB), the checkouts and XFS
         # fit the 700 GiB image; the bun cache 20 GiB beside it
         roots = [r for r in policy["roots"] if r["path"].startswith("/var/lib/kailo-ci/")]
         cifs = [r for r in roots if r["path"].startswith(("/var/lib/kailo-ci/ci-fs/", "/var/lib/kailo-ci/check-target/"))]
-        self.assertEqual(sum(r.get("max_bytes", 0) for r in cifs), 295 * 2**30)
+        self.assertEqual(sum(r.get("max_bytes", 0) for r in cifs), 363 * 2**30)
         real = sum(r["max_bytes"] for r in cifs if r.get("max_bytes", 0) > 2**30)
-        self.assertLessEqual(real + (60 + 70 + 4 + 10) * 2**30, 700 * 2**30)
+        self.assertLessEqual(real + (60 + 70 + 6 + 10) * 2**30, 700 * 2**30)
         self.assertEqual(sum(r.get("max_bytes", 0) for r in roots) - sum(r.get("max_bytes", 0) for r in cifs), 20 * 2**30)
         # 4T disk: the image builds' shared compile cache (sccache WebDAV), 50 GiB, key partitions idle 14 days go
         sccache = next(r for r in policy["roots"] if r["path"].endswith("/dep-cache/sccache/data"))

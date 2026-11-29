@@ -201,6 +201,6 @@
     "compile_under_heavy_lock": false,
     "cpus": 8,
     "max_wait": 7200,
-    "slots": 2
+    "slots": 3
   }
 }
