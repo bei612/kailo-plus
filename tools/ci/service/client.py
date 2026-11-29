@@ -44,7 +44,7 @@ def cmd_status(q, a):
     if status.get("state") in ACTIVE:
         health = lanes.read_health(q.root)
         mine = [row for row in health.get("lanes") or [] if row.get("lane") == status.get("lane")]
-        if health.get("stale") or any(row["state"] != "up" for row in mine):
+        if health.get("stale") or any(row["state"] in ("down", "degraded") for row in mine):
             status["lane_health"] = dict(problem=health.get("problem"),
                                          slots=[{k: row[k] for k in ("unit", "state", "problems")} for row in mine])
     out(status)

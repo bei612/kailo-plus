@@ -102,7 +102,7 @@ class Generator(unittest.TestCase):
     def test_support_units(self):
         files = lanes.render(self.cfg, "/ci", "ubuntu")
         self.assertIn("ExecStart=/usr/bin/python3 -B /ci/service/lanes.py alert %i", files["kailo-ci-lane-alert@.service"])
-        self.assertIn("SuccessExitStatus=1", files["kailo-ci-lane-watchdog.service"])
+        self.assertIn("SuccessExitStatus=3", files["kailo-ci-lane-watchdog.service"])
         self.assertIn("OnUnitInactiveSec=60", files["kailo-ci-lane-watchdog.timer"])
 
     def test_cli_render_writes_files_and_lists_path_units(self):
@@ -184,6 +184,22 @@ class Health(unittest.TestCase):
         states = {r["unit"]: r["state"] for r in health["lanes"]}
         self.assertEqual(states["kailo-ci-lane"], "degraded")
         self.assertEqual(states["kailo-ci-feedback"], "degraded")
+
+    def test_disabled_slot_is_reported_not_rearmed(self):
+        states = {"kailo-ci-lane-2.path": dict(UnitFileState="disabled", ActiveState="failed",
+                                               Result="unit-start-limit-hit")}
+        self.request(age=lanes.STALL_SECONDS + 60)
+        states["kailo-ci-lane.service"] = dict(ActiveState="activating")  # slot 1 serves the queue
+
+        def run(argv, **_):
+            raise AssertionError(f"watchdog touched a disabled slot: {argv}")
+        health = lanes.watchdog(self.cfg, show=fake_show(states), run=run)
+        self.assertTrue(health["ok"])
+        row = [r for r in health["lanes"] if r["unit"] == "kailo-ci-lane-2"][0]
+        self.assertEqual(row["state"], "disabled")
+        prom = text(os.path.join(lanes.state_dir(self.cfg), "kailo_ci_lanes.prom"))
+        self.assertIn('kailo_ci_lane_disabled{unit="kailo-ci-lane-2"} 1', prom)
+        self.assertIn('kailo_ci_lane_up{unit="kailo-ci-lane-2",lane="lane",slot="2"} 1', prom)
 
     def test_extra_path_watched_when_installed(self):
         show = fake_show({"kailo-ci-cleanup.path": dict(ActiveState="failed", Result="unit-start-limit-hit")})
