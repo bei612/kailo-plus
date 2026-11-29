@@ -30,7 +30,7 @@
 #                             $DEP_CACHE_DATA/sccache，容量由 hot-retention 管理
 #   PYPI_CACHE_PORT           PyPI 缓存端口（默认 55011，proxpi；简单索引 http://<bind>:<port>/index/，kailo-macro KAILO_PYPI_MIRROR）。
 #                             数据在 4T：$DEP_CACHE_DATA/pypi，上限 PYPI_CACHE_BYTES（默认 60 GiB，超过按最少使用淘汰）
-#   PYPI_UPSTREAM             PyPI 简单索引上游（默认 https://pypi.org/simple/；2026-11-29 清华源 TLS 频繁 EOF，proxpi 返回 500）
+#   PYPI_UPSTREAM             PyPI 简单索引上游（默认 https://mirrors.aliyun.com/pypi/simple/：2026-11-29 节点到 files.pythonhosted.org 的 TLS 被重置，pypi.org 上游的文件取不到；清华源 TLS 频繁 EOF；阿里云的索引、文件与 PEP 658 元数据都由它自己提供，实测稳定）
 #   TORCH_CACHE_PORT          PyTorch CPU 轮子索引缓存端口（默认 55013，proxpi；http://<bind>:<port>/index/，KAILO_TORCH_INDEX）。
 #                             数据在 4T：$DEP_CACHE_DATA/torch，上限 TORCH_CACHE_BYTES（默认 30 GiB）
 #   TORCH_UPSTREAM            PyTorch 索引上游（默认 https://download.pytorch.org/whl/cpu/）
@@ -62,7 +62,7 @@ CRATES_DL_UPSTREAM=${CRATES_DL_UPSTREAM:-https://lf9-static.rsproxy.cn/obj/rspro
 FILES_CACHE_PORT=${FILES_CACHE_PORT:-55008}
 SCCACHE_CACHE_PORT=${SCCACHE_CACHE_PORT:-55010}
 PYPI_CACHE_PORT=${PYPI_CACHE_PORT:-55011}
-PYPI_UPSTREAM=${PYPI_UPSTREAM:-https://pypi.org/simple/}
+PYPI_UPSTREAM=${PYPI_UPSTREAM:-https://mirrors.aliyun.com/pypi/simple/}
 PYPI_CACHE_BYTES=${PYPI_CACHE_BYTES:-64424509440}
 TORCH_CACHE_PORT=${TORCH_CACHE_PORT:-55013}
 TORCH_UPSTREAM=${TORCH_UPSTREAM:-https://download.pytorch.org/whl/cpu/}
