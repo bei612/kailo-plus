@@ -212,7 +212,7 @@ class Health(unittest.TestCase):
         prom = text(os.path.join(self.root, "metrics", "kailo_ci_lanes.prom"))
         self.assertIn('kailo_ci_lane_up{unit="kailo-ci-lane-2",lane="lane",slot="2"} 1', prom)
         self.assertIn('kailo_ci_lane_rearms_total{unit="kailo-ci-lane-2"} 1', prom)
-        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))
         self.assertEqual([a["kind"] for a in alerts], ["rearmed"])
 
     def test_watchdog_reports_down_without_rearm_and_alerts_recovery(self):
@@ -222,13 +222,13 @@ class Health(unittest.TestCase):
         prom = text(os.path.join(lanes.state_dir(self.cfg), "kailo_ci_lanes.prom"))
         self.assertIn('kailo_ci_lane_up{unit="kailo-ci-worker",lane="release",slot="1"} 0', prom)
         lanes.watchdog(self.cfg, rearm=False, show=fake_show({}), run=None)
-        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))
         self.assertEqual([(a["kind"], a["unit"]) for a in alerts], [("recovered", "kailo-ci-worker")])
 
     def test_alert_hook(self):
         show = fake_show({"kailo-ci-lane.path": dict(ActiveState="failed", Result="trigger-limit-hit")})
         lanes.alert(self.cfg, "kailo-ci-lane.path", show=show)
-        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))
         self.assertEqual(alerts[0]["result"], "trigger-limit-hit")
         self.assertEqual(lanes.read_health(self.cfg["queue"])["down"], ["kailo-ci-lane"])
 
