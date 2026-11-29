@@ -196,8 +196,10 @@
     "root": "/var/lib/kailo-ci/ci-fs/dev-check",
     "target_cap_gb": 30,
     "test_target_cap_gb": 40,
-    "memory": "20g",
-    "cpus": 8,
+    "memory": "16g",
+    "admission_memory": "12g",
+    "compile_under_heavy_lock": false,
+    "cpus": 6,
     "max_wait": 7200,
     "slots": 2
   }

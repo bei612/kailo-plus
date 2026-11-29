@@ -80,6 +80,9 @@ out = dict(
     pg_data=env.get("CHECK_POSTGRES_DATA", "/var/lib/postgresql"),
     root=dc.get("root", "/var/lib/kailo-ci/ci-fs/dev-check"),
     cpus=str(dc.get("cpus", 8)), memory=dc.get("memory", "12g"), cap_gb=str(dc.get("target_cap_gb", 25)),
+    # What a slot is expected to take at its peak (anon + shmem: page cache is reclaimable), for admission; `memory`
+    # stays the container's hard limit. Default: the limit (no overcommit).
+    admission_memory=dc.get("admission_memory", dc.get("memory", "12g")),
     # The tests need the CI's PostgreSQL settings (max_connections=500, max_locks_per_transaction, WAL) and room for
     # their databases (the CI test phase peaks at ~1.7 GiB of tmpfs); memory covers tmpfs + PostgreSQL itself.
     pg_memory=dc.get("postgres_memory", "6g"), pg_tmpfs=dc.get("postgres_tmpfs", "4g"),
@@ -327,9 +330,12 @@ if [ "${used:-0}" -gt "$cap_gb" ]; then
   say "target directories use ${used}G > ${cap_gb}G; clearing them (next run is cold)"
   find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 fi
-# Admission one slot at a time (fd 5): a slot that is running counts with what its container may still take
-# (memory limit - current use), so runs admitted together cannot overcommit the node.
-need=$memory
+# Admission one slot at a time (fd 5): a slot that is running counts with what it may still take up to its expected
+# peak (dev_check.admission_memory - current use), so runs admitted together fit the node at their measured peaks;
+# each container's own hard limit (dev_check.memory) still caps a runaway run. Before 2026-11-29 the reserve was the
+# full limit, which on a 64G node let only one slot compile at a time.
+expect=$(python3 -I -c 'import sys; t=sys.argv[1].strip().lower().rstrip("ib").rstrip("b"); print(int(float(t[:-1])*{"k":1<<10,"m":1<<20,"g":1<<30,"t":1<<40}[t[-1]]) if t[-1] in "kmgt" else int(t))' "$admission_memory")
+need=$expect
 if [ "$slots" -gt 1 ]; then
   exec 5>>"$root/admit.lock"
   flock -w "$max_wait" 5 || { say "gave up after ${max_wait}s waiting for admission"; exit 75; }
@@ -352,9 +358,10 @@ UNITS = dict(b=1, k=1 << 10, kb=1000, kib=1 << 10, m=1 << 20, mb=10**6, mib=1 <<
 def size(text):
     m = re.fullmatch(r"([0-9.]+)\s*([a-z]*)", text.strip().lower())
     return int(float(m.group(1)) * UNITS.get(m.group(2) or "b", 1)) if m else 0
-reserve = sum(max(0, size(limit) - size(used)) for used, _, limit in (line.partition("/") for line in sys.stdin))
-print(size(sys.argv[1]) + reserve, reserve)' "$memory") || true
-    [ -n "${reserve:-}" ] || { need=$memory; reserve=0; }   # a container being recreated: no figure, own memory only
+expect = size(sys.argv[1])
+reserve = sum(max(0, min(expect, size(limit)) - size(used)) for used, _, limit in (line.partition("/") for line in sys.stdin))
+print(expect + reserve, reserve)' "$admission_memory") || true
+    [ -n "${reserve:-}" ] || { need=$expect; reserve=0; }   # a container being recreated: no figure, own peak only
     say "admission: ${#others[@]} other slot(s) running; reserving $((reserve >> 20))MiB more they may still take"
   fi
 fi
