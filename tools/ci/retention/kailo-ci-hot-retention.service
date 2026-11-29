@@ -3,6 +3,10 @@
 Description=Kailo CI hot directory retention (07 §2.1)
 After=docker.service kailo-docker.service local-fs.target
 RequiresMountsFor=/var/lib/kailo-ci /volumes/data/kailo/check-cache
+# Started by kailo-ci-cleanup.path and the timer, most often exactly when the disk is full: a start limit here would fail
+# the path unit (unit-start-limit-hit) and end on-demand cleanup for good (lane incident 2026-11-28, CI-CD 手册「通道单元与健康」).
+StartLimitIntervalSec=0
+OnFailure=kailo-ci-lane-alert@%n.service
 
 [Service]
 Type=oneshot

@@ -5,6 +5,7 @@ Runs as the CI user against the Kailo dockerd (DOCKER_HOST from config.environme
 GitHub through config.source_repository (a clone whose origin is the GitHub repo). Branch commits are accepted for
 feedback-lane stages; build/deploy/fetch/check require reachability from origin/main.
 """
+import errno
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kci import CIError, Queue, load_config, repo_config  # noqa: E402
 import envguard  # noqa: E402
+import lanes  # noqa: E402
 
 LANE = os.environ.get("KAILO_CI_LANE", "release")
 # A lane may run several workers (config repositories.<name>.concurrency; install.sh makes one unit per slot). Each claims
@@ -27,6 +29,12 @@ SLOT = os.environ.get("KAILO_CI_SLOT", "1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 STARTED = time.time()
 GIB = 1 << 30
+UNIT = lanes.unit_name(LANE, SLOT)
+# Failures of the node rather than of a job's code: a full disk (ENOSPC), an unreadable file, a docker CLI that cannot
+# be run. They fail the job that hit them (or keep a not yet started one queued) and the worker backs off inside its
+# running unit; they never end the process (2026-11-28: an ENOSPC crash loop killed the lane's path unit for 5 hours).
+ENV_ERRORS = (OSError, subprocess.SubprocessError)
+FAULT_BACKOFF = (15, 300)  # first and longest sleep after consecutive environment faults
 
 
 def now():
@@ -90,6 +98,8 @@ class Worker:
     def __init__(self):
         self.base_environ = dict(os.environ)
         self.waiting_since = None
+        self.faults, self.fault_since = 0, None
+        self.unrecorded = {}  # job -> (exit code, reason, claim file): a failure whose status write failed; retried
         self.reload()
 
     def reload(self):
@@ -130,12 +140,30 @@ class Worker:
         """Jobs left RUNNING by a previous worker of this lane become UNKNOWN; they are never replayed."""
         for job in self.q.all_ids():
             s = self.q.read(job)
-            if s.get("lane") == LANE and s.get("state") in ("RUNNING", "DEPLOYING"):
+            if s.get("lane") == LANE and s.get("state") in ("RUNNING", "DEPLOYING") and job not in self.unrecorded:
                 pid = s.get("worker_pid")
                 alive = pid and os.path.exists(f"/proc/{pid}")
                 if not alive or pid == os.getpid():
                     self.q.update(job, state="UNKNOWN", reason="worker interrupted; inspect before retry",
                                   finished_at=now())
+        # Requests this slot claimed (<id>.json.slot<N>) and never finished recording: a job that had not started goes
+        # back to the queue (nothing ran); any other claim is spent. Only this slot's claims: other slots may be live.
+        lane_dir = self.q.pending[LANE]
+        for name in os.listdir(lane_dir):
+            if not name.endswith(f".json.slot{SLOT}"):
+                continue
+            claim = os.path.join(lane_dir, name)
+            job = name.split(".", 1)[0]
+            try:
+                state = self.q.read(job).get("state")
+            except (CIError, OSError, ValueError):
+                state = None
+            if job in self.unrecorded:
+                continue  # its failure is still to be written (flush_unrecorded removes the claim)
+            if state == "QUEUED":
+                os.replace(claim, claim[:-len(f".slot{SLOT}")])
+            else:
+                os.remove(claim)
         # Containers and networks of jobs that are no longer running (e.g. this interrupted one): they hold tmpfs memory
         # and address pools until removed (OPS-05: a temporary PostgreSQL stayed up for 37 hours).
         try:
@@ -160,49 +188,139 @@ class Worker:
                    if os.path.exists(os.path.join(HERE, name)))
 
     def loop(self):
-        self.recover()
+        try:
+            self.recover()
+        except Exception as error:  # noqa: BLE001 - e.g. ENOSPC marking an interrupted job; fault() retries recover
+            self.fault(error)
         while True:
-            path = self.next_request()
-            if not path:
+            try:
+                self.flush_unrecorded()
+                busy = self.step()
+            except Exception as error:  # noqa: BLE001 - the lane outlives any single failure (see ENV_ERRORS)
+                self.fault(error)
+                continue
+            self.fault_cleared()
+            if not busy:
                 return
-            if self.paused():
-                # Operator pause (<queue>/paused): take no new job, stay active so the path unit does not respin,
-                # and resume as soon as the file is removed. Running jobs and submissions are unaffected.
-                time.sleep(5)
-                continue
-            if self.code_changed():
-                # A lane that never drains would otherwise run the old code forever; restart between jobs.
-                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
-            self.reload()
+
+    def step(self):
+        """Take at most one request. False when the lane has none (the unit ends; its path unit starts it again)."""
+        path = self.next_request()
+        if not path:
+            return False
+        if self.paused():
+            # Operator pause (<queue>/paused): take no new job, stay active so the path unit does not respin,
+            # and resume as soon as the file is removed. Running jobs and submissions are unaffected.
+            time.sleep(5)
+            return True
+        if self.code_changed():
+            # A lane that never drains would otherwise run the old code forever; restart between jobs.
+            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+        self.reload()
+        try:
+            with open(path, encoding="utf-8") as source:
+                request = json.load(source)
+            request["job"], request["stage"]
+        except FileNotFoundError:  # claimed by another slot meanwhile
+            return True
+        except (ValueError, KeyError, TypeError, IsADirectoryError, UnicodeDecodeError):
+            # A malformed request (e.g. an empty file) must not stop the lane: set it aside and go on.
             try:
-                with open(path, encoding="utf-8") as source:
-                    request = json.load(source)
-                request["job"], request["stage"]
-            except FileNotFoundError:  # claimed by another slot meanwhile
-                continue
-            except (ValueError, KeyError, TypeError):
-                # A malformed request (e.g. an empty file) must not stop the lane: set it aside and go on.
-                try:
-                    os.replace(path, path + ".invalid")
-                except FileNotFoundError:
-                    pass
-                continue
-            job = request["job"]
-            self.use_repo(request.get("repo"))
-            verdict = self.admit(job, request["stage"], (request.get("targets") or [None])[0])
-            if verdict is False:
-                time.sleep(15)
-                continue
-            claimed = f"{path}.slot{SLOT}"
-            try:
-                os.rename(path, claimed)  # atomic: another slot that got here first wins
+                os.replace(path, path + ".invalid")
             except FileNotFoundError:
-                continue
-            os.remove(claimed)
-            if verdict is not True:  # a configuration that cannot work: refused before anything ran
-                self.q.update(job, state="FAILED", exit_code=78, reason=verdict, finished_at=now(), waiting_for=None)
-                continue
+                pass
+            return True
+        job = request["job"]
+        self.use_repo(request.get("repo"))
+        try:
+            verdict = self.admit(job, request["stage"], (request.get("targets") or [None])[0])
+        except ENV_ERRORS:
+            raise  # the node, not the job: it stays queued (request untouched) while the worker backs off
+        except CIError as error:  # e.g. a repository no longer registered
+            verdict = f"预检失败（未开跑）：{error}"
+        except Exception as error:  # noqa: BLE001 - a request the preflight cannot judge must not wedge the lane
+            verdict = f"预检内部错误（未开跑）：{error!r}"
+        if verdict is False:
+            time.sleep(15)
+            return True
+        claimed = f"{path}.slot{SLOT}"
+        try:
+            os.rename(path, claimed)  # atomic: another slot that got here first wins
+        except FileNotFoundError:
+            return True
+        # The claim stays until the job's outcome is recorded (recover() requeues or drops a leftover claim).
+        if verdict is not True:  # a configuration that cannot work: refused before anything ran
+            self.record_failure(job, 78, verdict, claimed)
+            return True
+        try:
             self.execute(job)
+        except Exception as error:  # noqa: BLE001 - recorded on the job; the lane goes on
+            environment = isinstance(error, ENV_ERRORS)
+            print(f"job {job}: {error!r}", file=sys.stderr, flush=True)
+            self.record_failure(job, 75 if environment else 2,
+                                (f"节点环境错误，任务中止（可 retry）：{error}" if environment
+                                 else f"worker 内部错误，任务中止：{error!r}"), claimed)
+            if environment:
+                raise  # back off before the next job: the node is likely still short (e.g. disk full)
+            return True
+        os.remove(claimed)
+        return True
+
+    def record_failure(self, job, code, reason, claimed):
+        """Mark a claimed job FAILED. When even that write fails (ENOSPC) keep the claim and retry on every round."""
+        self.unrecorded[job] = (code, reason, claimed)
+        self.flush_unrecorded()
+
+    def flush_unrecorded(self):
+        for job, (code, reason, claimed) in list(self.unrecorded.items()):
+            try:
+                state = self.q.read(job).get("state")
+            except CIError:
+                state = None  # the job directory is gone (cleaned); nothing to record
+            if state is not None and state not in ("SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"):
+                self.q.update(job, state="FAILED", exit_code=code, reason=reason, phase=None, finished_at=now(),
+                              waiting_for=None)
+            del self.unrecorded[job]
+            try:
+                os.remove(claimed)
+            except FileNotFoundError:
+                pass
+
+    def fault(self, error):
+        """An environment fault outside any job's own handling: log it, publish it for the lane health, ask for room
+        when the disk is full, and back off (15 s doubling to 5 min) inside the running unit."""
+        self.faults += 1
+        self.fault_since = self.fault_since or now()
+        delay = min(FAULT_BACKOFF[0] * 2 ** (self.faults - 1), FAULT_BACKOFF[1])
+        print(f"worker {UNIT}: environment fault #{self.faults}: {error!r}; retry in {delay} s", file=sys.stderr,
+              flush=True)
+        try:
+            lanes.atomic_write(os.path.join(lanes.state_dir(self.cfg), f"fault-{UNIT}.json"),
+                               json.dumps(dict(unit=UNIT, lane=LANE, slot=SLOT, error=repr(error), count=self.faults,
+                                               since=self.fault_since, at=now(),
+                                               retry_in=delay), ensure_ascii=False))
+        except Exception:  # noqa: BLE001 - publishing is best effort (the disk may be the fault)
+            pass
+        if getattr(error, "errno", None) == errno.ENOSPC:
+            try:
+                envguard.request_cleanup(self.cfg, f"worker {UNIT}: {error}",
+                                         say=lambda text: print(text, file=sys.stderr, flush=True))
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(delay)
+        try:
+            self.recover()
+        except Exception as again:  # noqa: BLE001
+            print(f"worker {UNIT}: recover after fault failed: {again!r}", file=sys.stderr, flush=True)
+
+    def fault_cleared(self):
+        if not self.faults:
+            return
+        self.faults, self.fault_since = 0, None
+        try:
+            os.remove(os.path.join(lanes.state_dir(self.cfg), f"fault-{UNIT}.json"))
+        except OSError:
+            pass
 
     def admit(self, job, stage, step=None):
         """Resource preflight before a job starts (OPS-05; envguard): memory headroom in the Kailo cgroups, free space

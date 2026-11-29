@@ -6,6 +6,7 @@ The report lists each declared path with its size and cap, the free space of eac
 cap, the shmem (tmpfs) held in the Kailo slice, and flags: a path over its cap, a tier under its free-space floor,
 and any directory under the NVMe watch roots that is not declared and exceeds `undeclared_bytes` (an uncapped cache);
 `budgets` (OPS-05): measured memory/tmpfs/target peaks of CI parts and image builds against their limits (>= 30 % headroom).
+`lanes`: the CI lane health the lane watchdog writes (tools/ci/service/lanes.py); a lane down or a stale file is flagged.
 Writes <report_dir>/<YYYY-MM>.json and prints a summary; exit status 1 when anything is flagged. Read-only.
 """
 import argparse
@@ -125,6 +126,27 @@ def budgets(spec, flags):
     return items
 
 
+LANE_HEALTH = "/var/lib/kailo-ci/queue/lanes/health.json"
+
+
+def lanes(path, flags, stale_after=300):
+    """Lane health (lanes.py watchdog, every minute): flag lanes down and a file the watchdog stopped refreshing."""
+    try:
+        with open(path) as source:
+            health = json.load(source)
+    except (OSError, ValueError):
+        flags.append(f"lanes: no lane health at {path} (kailo-ci-lane-watchdog.timer not installed?)")
+        return None
+    age = datetime.datetime.now(datetime.timezone.utc).timestamp() - float(health.get("at") or 0)
+    if age > stale_after:
+        flags.append(f"lanes: health {int(age)} s old (kailo-ci-lane-watchdog.timer stopped?)")
+    for row in health.get("lanes") or []:
+        if row.get("state") == "down":
+            flags.append(f"lanes: {row['unit']} down: " + "; ".join(row.get("problems") or []))
+    return {"at": health.get("at"), "down": health.get("down"), "rearms": health.get("rearms"),
+            "states": {row["unit"]: row["state"] for row in health.get("lanes") or []}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", default=os.path.join(os.path.dirname(os.path.realpath(__file__)), "policy.json"))
@@ -164,6 +186,7 @@ def main():
         flags.append(f"BuildKit cache {human(cache)} over cap {human(cache_cap)}")
     report["tmpfs_shmem"] = {g: shmem(g) for g in tiers.get("tmpfs_groups", [])}
     report["budgets"] = budgets(tiers.get("budgets"), flags)
+    report["lanes"] = lanes(tiers.get("lane_health", LANE_HEALTH), flags)
     report["flags"] = flags
     os.makedirs(tiers["report_dir"], exist_ok=True)
     out = os.path.join(tiers["report_dir"], f"{report['at'][:7]}.json")
@@ -179,6 +202,9 @@ def main():
     for name, item in sorted((report["budgets"] or {}).items()):
         print(f"budget {name}: peak {human(item['peak'])} ({item['samples']} runs), limit {human(item['limit'])}, "
               f"needed {human(item['required'])}")
+    if report["lanes"]:
+        print("lanes: " + ", ".join(f"{u} {st}" for u, st in sorted(report["lanes"]["states"].items())) +
+              f"; re-armed {report['lanes']['rearms'] or {}}")
     print("flags: " + ("; ".join(flags) if flags else "none") + f"\nreport: {out}")
     return 1 if flags else 0
 

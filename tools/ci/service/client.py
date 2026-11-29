@@ -13,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kci import ACTIVE, CHECK_STEPS, DEFAULT_REPO, TERMINAL, CIError, Queue, load_config  # noqa: E402
+import lanes  # noqa: E402
 
 
 def out(obj):
@@ -32,7 +33,28 @@ def cmd_gen(q, a):
 
 
 def cmd_status(q, a):
-    out(q.read(q.resolve(a.job)))
+    """`status <job>`: the job (plus `lane_health` while its lane is down, so a job stuck in QUEUED says why).
+    `status` alone: the lane health written by the lane watchdog (lanes.py); exit 1 while a lane is down."""
+    if not a.job:
+        health = lanes.read_health(q.root)
+        print(lanes.summary(health), file=sys.stderr)
+        out(health)
+        return 0 if health.get("ok") else 1
+    status = q.read(q.resolve(a.job))
+    if status.get("state") in ACTIVE:
+        health = lanes.read_health(q.root)
+        mine = [row for row in health.get("lanes") or [] if row.get("lane") == status.get("lane")]
+        if health.get("stale") or any(row["state"] != "up" for row in mine):
+            status["lane_health"] = dict(problem=health.get("problem"),
+                                         slots=[{k: row[k] for k in ("unit", "state", "problems")} for row in mine])
+    out(status)
+
+
+def warn_lanes(q):
+    """One stderr line when a lane is down (stdout stays the documented JSON)."""
+    health = lanes.read_health(q.root)
+    if not health.get("ok"):
+        print("kailo-ci: " + lanes.summary(health).replace("\n", "；"), file=sys.stderr)
 
 
 def status_changes(path):
@@ -99,6 +121,7 @@ def cmd_list(q, a):
             rows.append({k: s.get(k) for k in ("job", "repo", "commit", "stage", "targets", "state", "started_at",
                                                "reason", "archived")})
     out(rows)
+    warn_lanes(q)
 
 
 def cmd_cancel(q, a):
@@ -201,7 +224,8 @@ def parser():
     s.add_argument("target", nargs="?", help="生成器名（非默认仓库：kailo/ci/gen/<name>.sh；省略为默认生成）")
     s.set_defaults(fn=cmd_gen)
     s = sub.add_parser("artifact"); s.add_argument("job"); s.set_defaults(fn=cmd_artifact)
-    s = sub.add_parser("status"); s.add_argument("job"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("status", help="status <任务>：任务状态；不带任务：CI 通道健康（有通道失效时退出码 1）")
+    s.add_argument("job", nargs="?"); s.set_defaults(fn=cmd_status)
     s = sub.add_parser("logs"); s.add_argument("job"); s.add_argument("--tail", type=int, default=0)
     s.set_defaults(fn=cmd_logs)
     s = sub.add_parser("wait"); s.add_argument("job"); s.add_argument("--timeout", type=int, required=True)

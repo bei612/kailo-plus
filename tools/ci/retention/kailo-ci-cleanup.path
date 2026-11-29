@@ -2,6 +2,8 @@
 # 立即执行一轮既有的热目录保留（槽位上限、闲置根、builder prune），不等整点。由 tools/ci/retention/setup.sh install 安装。
 [Unit]
 Description=Run the Kailo CI retention now when a job asks for room (OPS-05)
+# Re-armed by kailo-ci-lane-watchdog.timer if it fails (tools/ci/service/lanes.py EXTRA_PATHS).
+OnFailure=kailo-ci-lane-alert@%n.service
 
 [Path]
 PathChanged=/var/lib/kailo-ci/queue/cleanup/request.json
