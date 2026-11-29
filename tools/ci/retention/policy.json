@@ -1,5 +1,5 @@
 {
-  "comment": "07 §2.1 热目录定时保留：直接子项 grace_seconds 内有活动、被进程或容器使用、或属于未结束的 CI 任务即保留；其余超过 max_idle_seconds 才删除；可选 max_bytes：超过上限按最久未用删除未被占用的子项；docker_build_cache：每轮 buildx prune --max-used-space（Kailo dockerd；keep_storage 是各 builder 的上限）；可选 lock：检查任务持有的 flock 文件，拿不到即跳过该根；OPS-01（2026-11-09）：kailo-macro 的缓存根在 4T 盘 /volumes/data/kailo/capacity/ci/check-cache/kailo-macro（cargo registry/git、Go 缓存等容量型数据），闲置 7 天才删子项；其中 sccache/ 与 bun/ 是从 NVMe bind mount 进来的随机读热点（CI-08：sccache 在 /var/lib/kailo-ci/sccache/kailo-macro，自身上限 CHECK_SCCACHE_SIZE=60G），node_modules 快照在 NVMe CHECK_NODE_MODULES_ROOT；旧 NVMe 根保留条目，目录删除后自动跳过；各 builder 的上限与各自 GC 策略的总上限一致（A-03 2026-11-14：低于它时每轮都会挤掉 apt/bun/cargo 缓存挂载）：OPS-04（2026-11-15）起镜像构建都走 kailo-builder（状态在 4T 盘，160GB，registry-mirror/buildkitd.toml），default builder（NVMe 上的 containerd 快照）10GB（kailo-docker/install.sh）；OPS-05（2026-11-16）：每轮结束把摘要写到 status_file（任务准入、check.sh 预检、环境重试与 kailo-dev-check 经 kailo-ci-cleanup.path 按需触发一轮并等它结束）；kailo-dev-check 的增量 target 在 ci-fs（每槽一个：dev-check/target 为槽 0，dev-check/slot-<i>/target 为槽 1–3，dev_check.slots），--test 的 test-target 同样每槽一个（dev-check[/slot-<i>]/test-target，20G 上限，dev_check.test_target_cap_gb 18G 先生效），持该槽的 dev-check.lock 时不动；superseded_images（2026-11-20）：Kailo dockerd 中 kailo/* 与 local/kailo-macro-* 的旧标签，不被任何容器（含已停止）使用、超过 min_age_seconds、且不在同仓库最新 keep_newest 个之内的每轮删除（每次部署都产生新标签，回滚目标保留）；2026-11-23 NVMe 预算：只有 main 跑 CI（11-15），dev-check 只留槽 0（target 15G、test-target 10G），槽 1–3 上限 1 GiB（脚本允许的最小值）；CI target 每槽 27G；kailo-builder 90GB（状态已回 NVMe；2026-11-24 由 60GB 提高，与 buildkitd.toml 总上限一致，Rust target 缓存挂载不再被 GC 挤掉）。编译缓存卷合计上限约 151G（dev-check 25 + CI 81 + sccache 45）；2026-11-28：镜像构建共享编译缓存（tools/ci/dep-cache 的 sccache WebDAV，4T 盘 dep-cache/sccache/data）上限 50 GiB、闲置 14 天，直接子项是 sccache 键的首字符分区（0–f），超限时整分区按最久未用删除",
+  "comment": "07 §2.1 热目录定时保留：直接子项 grace_seconds 内有活动、被进程或容器使用、或属于未结束的 CI 任务即保留；其余超过 max_idle_seconds 才删除；可选 max_bytes：超过上限按最久未用删除未被占用的子项；docker_build_cache：每轮 buildx prune --max-used-space（Kailo dockerd；keep_storage 是各 builder 的上限）；可选 lock：检查任务持有的 flock 文件，拿不到即跳过该根；OPS-01（2026-11-09）：kailo-macro 的缓存根在 4T 盘 /volumes/data/kailo/capacity/ci/check-cache/kailo-macro（cargo registry/git、Go 缓存等容量型数据），闲置 7 天才删子项；其中 sccache/ 与 bun/ 是从 NVMe bind mount 进来的随机读热点（CI-08：sccache 在 /var/lib/kailo-ci/sccache/kailo-macro，自身上限 CHECK_SCCACHE_SIZE=60G），node_modules 快照在 NVMe CHECK_NODE_MODULES_ROOT；旧 NVMe 根保留条目，目录删除后自动跳过；各 builder 的上限与各自 GC 策略的总上限一致（A-03 2026-11-14：低于它时每轮都会挤掉 apt/bun/cargo 缓存挂载）：OPS-04（2026-11-15）起镜像构建都走 kailo-builder（状态在 4T 盘，160GB，registry-mirror/buildkitd.toml），default builder（NVMe 上的 containerd 快照）10GB（kailo-docker/install.sh）；OPS-05（2026-11-16）：每轮结束把摘要写到 status_file（任务准入、check.sh 预检、环境重试与 kailo-dev-check 经 kailo-ci-cleanup.path 按需触发一轮并等它结束）；kailo-dev-check 的增量 target 在 ci-fs（每槽一个：dev-check/target 为槽 0，dev-check/slot-<i>/target 为槽 1–3，dev_check.slots），--test 的 test-target 同样每槽一个（dev-check[/slot-<i>]/test-target，20G 上限，dev_check.test_target_cap_gb 18G 先生效），持该槽的 dev-check.lock 时不动；superseded_images（2026-11-20）：Kailo dockerd 中 kailo/* 与 local/kailo-macro-* 的旧标签，不被任何容器（含已停止）使用、超过 min_age_seconds、且不在同仓库最新 keep_newest 个之内的每轮删除（每次部署都产生新标签，回滚目标保留）；2026-11-23 NVMe 预算：只有 main 跑 CI（11-15），dev-check 只留槽 0（target 15G、test-target 10G），槽 1–3 上限 1 GiB（脚本允许的最小值）；CI target 每槽 27G；kailo-builder 90GB（状态已回 NVMe；2026-11-24 由 60GB 提高，与 buildkitd.toml 总上限一致，Rust target 缓存挂载不再被 GC 挤掉）。编译缓存卷合计上限约 151G（dev-check 25 + CI 81 + sccache 45）；2026-11-28：镜像构建共享编译缓存（tools/ci/dep-cache 的 sccache WebDAV，4T 盘 dep-cache/sccache/data）上限 50 GiB、闲置 14 天，直接子项是 sccache 键的首字符分区（0–f），超限时整分区按最久未用删除；2026-11-29 NVMe 容量预算（config.json capacity，tools/ci/service/capacity.py）：CI 在 NVMe 上的各存储有上限且合计 235G（ci-fs 150G 硬上限 = 稳态上限 120G + 一个任务的增长 28G + XFS，kailo-builder 34GB，其余目录 51G），envguard 的 NVMe 准入线 = 40G 部署预留 + 各存储到上限的余量 + 8G，ci-fs 准入线 28G；只保留 1 个 CI 槽（slot2、slot3 上限 1 GiB），release 24G（实测 19G），kailo-dev-check target 12G（实测 10.1G）、test-target 28G（一次 --test 实测 28.4G，10G 上限使每次都冷编译），bun 缓存按 8G 上限保留，kailo-builder 34GB（镜像层全量导出到 4T 盘发布 registry 的 kailo-buildcache/*）",
   "grace_seconds": 7200,
   "ci_config": "/volumes/kailo/ci/config.json",
   "roots": [
@@ -40,19 +40,19 @@
     {
       "path": "/var/lib/kailo-ci/check-target/kailo-macro/slot2",
       "max_idle_seconds": 259200,
-      "max_bytes": 28991029248,
+      "max_bytes": 1073741824,
       "lock": "/var/lib/kailo-ci/check-target/kailo-macro/slot2.lock"
     },
     {
       "path": "/var/lib/kailo-ci/check-target/kailo-macro/slot3",
       "max_idle_seconds": 259200,
-      "max_bytes": 28991029248,
+      "max_bytes": 1073741824,
       "lock": "/var/lib/kailo-ci/check-target/kailo-macro/slot3.lock"
     },
     {
       "path": "/var/lib/kailo-ci/check-target/kailo-macro/release",
       "max_idle_seconds": 604800,
-      "max_bytes": 30064771072,
+      "max_bytes": 25769803776,
       "lock": "/var/lib/kailo-ci/check-target/kailo-macro/release.lock"
     },
     {
@@ -66,7 +66,7 @@
     {
       "path": "/var/lib/kailo-ci/ci-fs/dev-check/target",
       "max_idle_seconds": 259200,
-      "max_bytes": 16106127360,
+      "max_bytes": 12884901888,
       "lock": "/var/lib/kailo-ci/ci-fs/dev-check/dev-check.lock"
     },
     {
@@ -90,7 +90,7 @@
     {
       "path": "/var/lib/kailo-ci/ci-fs/dev-check/test-target",
       "max_idle_seconds": 259200,
-      "max_bytes": 10737418240,
+      "max_bytes": 30064771072,
       "lock": "/var/lib/kailo-ci/ci-fs/dev-check/dev-check.lock"
     },
     {
@@ -112,6 +112,11 @@
       "lock": "/var/lib/kailo-ci/ci-fs/dev-check/slot-3/dev-check.lock"
     },
     {
+      "path": "/var/lib/kailo-ci/bun-cache/kailo-macro",
+      "max_idle_seconds": 1209600,
+      "max_bytes": 8589934592
+    },
+    {
       "path": "/volumes/data/kailo/capacity/dep-cache/sccache/data",
       "max_idle_seconds": 1209600,
       "max_bytes": 53687091200
@@ -131,12 +136,13 @@
       "default",
       {
         "name": "kailo-builder",
-        "keep_storage": "90GB"
+        "keep_storage": "34GB"
       }
     ]
   },
   "tiers": {
     "report_dir": "/volumes/data/kailo/capacity/logs/tier-report",
+    "capacity_status": "/var/lib/kailo-ci/queue/capacity/status.json",
     "undeclared_bytes": "5G",
     "build_cache_cap": "10G",
     "tmpfs_groups": [
@@ -146,7 +152,7 @@
     "disks": {
       "nvme": {
         "mount": "/",
-        "min_free_pct": 15,
+        "min_free": "40G",
         "watch_roots": [
           "/var/lib/kailo-ci",
           "/volumes/kailo"
@@ -158,43 +164,48 @@
           },
           {
             "path": "/var/lib/kailo-ci/ci-cache.xfs",
-            "cap": "204G",
-            "role": "loop XFS image (240G sparse since OPS-05) holding the kailo-macro CI targets, sccache and kailo-dev-check: 3x27G (CHECK_SLOT_CAP_GB) + 45G + 70G (2 dev-check slots incl. their --test targets) + ~10G XFS = 206G, the 85 % of 240G the envguard floor leaves (own log; trimmed hourly by fstrim.timer and by hot-retention right after deleting inside it, policy.trim)"
+            "cap": "150G",
+            "role": "loop XFS image holding the kailo-macro CI targets, sccache and kailo-dev-check; 150G since the 2026-11-29 migration (tools/ci/ci-fs/ci-fs.sh; 240G sparse before, over-committing the NVMe): steady caps one 27G slot (CHECK_SLOT_CAP_GB; slots 2-3 1G) + release 24G + sccache 24G + dev-check 42G, + 28G for one job's growth (envguard ci-fs floor), + 2G XFS; project quotas per tree; its file size is the hard cap of the capacity budget (own log; trimmed hourly by fstrim.timer and by hot-retention right after deleting inside it, policy.trim)"
           },
           {
             "path": "/var/lib/kailo-ci/check-target/kailo-macro",
-            "cap": "90G",
-            "role": "cargo target slots 3x30G (CHECK_SLOT_CAP_GB) and the release build directory release/ (CHECK_RELEASE_CAP_GB 28G: backend and web release targets, the prebuilt handoff out/; one release build at a time, release.lock); inside ci-cache.xfs"
+            "cap": "53G",
+            "role": "cargo target slot 27G between jobs (CHECK_SLOT_CAP_GB; a verify grows it to ~55G, quota 58G; slots 2-3 1G, concurrency 1) and the release build directory release/ (CHECK_RELEASE_CAP_GB 24G since 2026-11-29, 19G measured; before 28G: backend and web release targets, the prebuilt handoff out/; one release build at a time, release.lock); inside ci-cache.xfs"
           },
           {
             "path": "/var/lib/kailo-ci/sccache/kailo-macro",
-            "cap": "45G",
-            "role": "sccache (inside ci-cache.xfs; CHECK_SCCACHE_SIZE 45G since OPS-05)"
+            "cap": "24G",
+            "role": "sccache (inside ci-cache.xfs; CHECK_SCCACHE_SIZE 24G since 2026-11-29: 20.4G measured at the 45G cap)"
           },
           {
             "path": "/var/lib/kailo-ci/ci-fs/dev-check",
-            "cap": "70G",
-            "role": "kailo-dev-check: per slot (dev_check.slots; slot 0 = dev-check/, slot i = dev-check/slot-<i>/) a persistent checkout (~1G), incremental targets capped at dev_check.target_cap_gb and the --test target test-target capped at dev_check.test_target_cap_gb (inside ci-fs; 2 slots x (1 + 15 + 18) G; with the CI slots 3x27G, sccache 45G and ~10G XFS that is the 204G under the 15 % floor of ci-fs)"
+            "cap": "42G",
+            "role": "kailo-dev-check: one slot (dev_check.slots 1): a persistent checkout (~1.3G), the incremental target capped at dev_check.target_cap_gb 12G (10.1G measured) and the --test target capped at dev_check.test_target_cap_gb 28G (one --test run: 28.4G on 11-29) (inside ci-fs; project quota 46G)"
           },
           {
             "path": "/var/lib/kailo-ci/node-modules/kailo-macro",
-            "cap": "20G",
+            "cap": "13G",
             "role": "node_modules snapshots"
           },
           {
             "path": "/var/lib/kailo-ci/bun-cache",
-            "cap": "20G",
-            "role": "bun cache"
+            "cap": "8G",
+            "role": "bun cache (hot-retention max_bytes 8G)"
           },
           {
             "path": "/var/lib/kailo-ci/tmp",
-            "cap": "20G",
+            "cap": "6G",
             "role": "CI scratch"
           },
           {
             "path": "/var/lib/kailo-ci/check-cache",
-            "cap": "20G",
+            "cap": "15G",
             "role": "kailo-plus check build caches (rust-target, go-build); its download caches are bind mounts from the HDD"
+          },
+          {
+            "path": "/var/lib/kailo-ci/buildkit",
+            "cap": "34G",
+            "role": "kailo-builder state (on the NVMe since 2026-11-22; GC total 34GB since 2026-11-29, the full layer cache in the release registry's kailo-buildcache/* on the 4T disk)"
           },
           {
             "path": "/var/lib/kailo-ci/queue",
@@ -253,7 +264,12 @@
           {
             "path": "/volumes/data/kailo/capacity/ci/buildkit",
             "cap": "180G",
-            "role": "kailo-builder state"
+            "role": "former kailo-builder state (the 4T copy kept as fallback when the state moved to the NVMe on 2026-11-22; not in use)"
+          },
+          {
+            "path": "/volumes/data/kailo/capacity/release-registry",
+            "cap": "400G",
+            "role": "release registry (127.0.0.1:55000): release images and the image build cache kailo-buildcache/<service>:cache (BuildKit --cache-to mode=max, sequential blob writes)"
           },
           {
             "path": "/volumes/data/kailo/capacity/ci/artifacts",

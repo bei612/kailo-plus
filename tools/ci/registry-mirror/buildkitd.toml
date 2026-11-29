@@ -31,6 +31,12 @@
 [registry."127.0.0.1:55006"]
   http = true
 
+# The release registry (tools/ci/release-registry, 4T disk): kailo-macro up.sh exports the image build cache there
+# (KAILO_BUILD_CACHE_REGISTRY, --cache-to type=registry,mode=max) and imports it back (--cache-from), plain HTTP on
+# loopback like the mirrors (the builder runs with network=host).
+[registry."127.0.0.1:55000"]
+  http = true
+
 [worker.oci]
   gc = true
 
@@ -53,23 +59,32 @@
   # cache-mount rule evicted the wasm package cache. The rules are now an eviction order over the total: build contexts
   # first, then git checkouts, then image layers (least recently used first), and only above the full cap anything,
   # cache mounts included.
+  # 2026-11-29 (NVMe capacity budget, CI-CD 手册「NVMe 容量预算」): total 90GB -> 34GB. The NVMe filled twice on 11-28
+  # with this state, the ci-fs loop image and the deployment on one 475G disk; the budget gives BuildKit 34GB. What
+  # stays here is the working set: the cache mounts (Rust targets of codex/sync/web, bun, cargo registry: 22.6GB on
+  # 11-29) and the most recent layers. Every layer is also exported to the release registry on the 4T disk
+  # (kailo-macro up.sh, KAILO_BUILD_CACHE_REGISTRY: --cache-to mode=max, --cache-from), so an evicted layer is
+  # pulled back as a sequential blob read instead of re-running apt / bun install. Cache mounts cannot be exported
+  # (BuildKit exports layers only), hence they keep the NVMe room. Same order as before over the total: contexts and
+  # git checkouts above 20GB, image layers (LRU) above 26GB, anything above 34GB. retention/policy.json kailo-builder
+  # keep_storage, kailo.env KAILO_BUILD_CACHE_LIMIT and the capacity budget's buildkit cap are 34GB too.
   [[worker.oci.gcpolicy]]
     filters = ["type==source.local"]
-    maxUsedSpace = "40GB"
+    maxUsedSpace = "20GB"
 
   [[worker.oci.gcpolicy]]
     filters = ["type==source.git.checkout"]
-    maxUsedSpace = "40GB"
+    maxUsedSpace = "20GB"
 
   [[worker.oci.gcpolicy]]
     filters = ["type==regular"]
-    maxUsedSpace = "70GB"
+    maxUsedSpace = "26GB"
 
   [[worker.oci.gcpolicy]]
-    reservedSpace = "20GB"
-    maxUsedSpace = "90GB"
+    reservedSpace = "8GB"
+    maxUsedSpace = "34GB"
 
   [[worker.oci.gcpolicy]]
     all = true
-    reservedSpace = "20GB"
-    maxUsedSpace = "90GB"
+    reservedSpace = "8GB"
+    maxUsedSpace = "34GB"

@@ -25,7 +25,7 @@ if ! syft version 2>/dev/null | grep -q "Version: *$SYFT_VERSION$"; then
   install -m 0755 "$tmp/syft" /usr/local/bin/syft; rm -rf "$tmp"
 fi
 install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$HERE"/kci.py "$HERE"/client.py "$HERE"/worker.py "$HERE"/envguard.py \
-  "$HERE"/lanes.py $CI/service/
+  "$HERE"/capacity.py "$HERE"/lanes.py $CI/service/
 [ -f $CI/config.json ] || install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$HERE"/config.template.json $CI/config.json
 if [ ! -d /var/lib/kailo-ci/repo/.git ]; then
   sudo -u "$USER_NAME" git clone --no-checkout "${KAILO_CI_ORIGIN:-git@github.com:bei612/kailo-plus.git}" /var/lib/kailo-ci/repo \
@@ -69,11 +69,19 @@ for f in /etc/systemd/system/kailo-ci-*-[0-9]*.path /etc/systemd/system/kailo-ci
   rm -f "$f" "${f%.path}.service"
   echo "retired $u"
 done
+# NVMe capacity budget (capacity.py; CI-CD 手册「NVMe 容量预算」): every 5 minutes as root (du of root-owned stores such as
+# the BuildKit state), status and alerts in /var/lib/kailo-ci/queue/capacity, which envguard's admission and tier-report
+# read. Report only until config.json capacity.enforce is true.
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 0755 /var/lib/kailo-ci/queue/capacity
+python3 -B $CI/service/capacity.py render --ci $CI --out /etc/systemd/system >/dev/null
 systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/kailo-ci-capacity.{service,timer}
+systemctl enable --now kailo-ci-capacity.timer
 docker compose -f "$HERE"/control.compose.yaml up -d
 # The workers import every module they need: a missing one fails every lane at start (2026-11-16, envguard).
 sudo -u "$USER_NAME" env PYTHONPATH=$CI/service python3 -c "import worker" >/dev/null
 systemctl start kailo-ci-lane-watchdog.service
+systemctl start kailo-ci-capacity.service || echo "WARNING: capacity run failed: journalctl -u kailo-ci-capacity" >&2
 python3 -B $CI/service/lanes.py --config $CI/config.json health >/dev/null \
   || echo "WARNING: a CI lane is down after install: python3 $CI/service/lanes.py health" >&2
 docker exec kailo-ci-control python3 /ci/client.py list >/dev/null && echo "kailo-ci service installed"

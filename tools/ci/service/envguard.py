@@ -12,9 +12,13 @@ kailo-dev-check. Standard library only; reads config.json (`admission`, `env_ret
   envguard.py sweep [--dry-run]            remove CI containers and networks whose job or check.sh process is gone
   envguard.py classify <log file> [--since BYTES]   print the environment-failure signature, exit 1 when none
 
+NVMe floor: with config.json `capacity` (capacity.py, enforce true) the budget's floor: live reserve + the headroom of
+every CI NVMe store to its cap + job allowance (CI-CD 手册「NVMe 容量预算」); otherwise the legacy floor below.
+
 Thresholds (config.json `admission`, a repository may override keys in repositories.<name>.admission):
-  min_free_percent      free space floor of the job scratch disk (TMPDIR, the system NVMe), default 15
-  disks                 further floors, {name: {path, min_free_percent}}; defaults: ci-fs 15 %, 4T disk 10 %
+  min_free_percent      legacy floor of the job scratch disk (TMPDIR, the system NVMe) without an enforced budget,
+                        default 15, and never below min_job_free_bytes
+  disks                 further floors, {name: {path, min_free_percent, min_free}}; defaults: ci-fs 28G, 4T disk 10 %
   cgroup                cgroup(s) whose memory headroom (memory.max - anon - shmem) counts, as before
   <stage>               memory a job of that stage needs (bytes or 18g), as before
   steps                 memory per check step, {verify: 24g, ...}; overrides <stage> for check-step jobs
@@ -33,12 +37,17 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import capacity  # noqa: E402 (same directory: install.sh copies both)
+
 GIB = 1 << 30
 UNITS = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
 EX_OK, EX_TEMPFAIL, EX_CONFIG = 0, 75, 78
 
 DEFAULT_DISKS = {
-    "ci-fs": {"path": "/var/lib/kailo-ci/ci-fs", "min_free_percent": 15},
+    # ci-fs (the loop image, sized to the budget): room for one job's growth (a verify's slot grows ~28G); the
+    # retention trims idle trees to their caps when it is short.
+    "ci-fs": {"path": "/var/lib/kailo-ci/ci-fs", "min_free": "28G"},
     "hdd": {"path": "/volumes/data", "min_free_percent": 10},
 }
 DEFAULT_CLEANUP = {
@@ -151,14 +160,27 @@ def oom_kills(groups=("/sys/fs/cgroup/kailo.slice",)):
     return total
 
 
-def disk_floors(cfg, repo, scratch):
-    """[(name, path, required free bytes, free bytes)] for every disk the job writes to."""
+def nvme_budget(cfg):
+    """The enforced NVMe budget (capacity.current) or None (no capacity section, or report only)."""
+    spec = capacity.spec_of(cfg)
+    if not spec or not spec.get("enforce"):
+        return None
+    return capacity.current(cfg)
+
+
+def disk_floors(cfg, repo, scratch, budget=None):
+    """[(name, path, required free bytes, free bytes)] for every disk the job writes to. The NVMe's floor comes from the
+    capacity budget when one is enforced (pass `budget` to reuse one evaluation), else the legacy percentage."""
     adm = admission(cfg, repo)
     out = []
-    usage = shutil.disk_usage(scratch)
-    floor = int(repo_spec(cfg, repo).get("min_job_free_bytes", cfg.get("min_job_free_bytes", 32 * GIB)))
-    floor = max(floor, int(usage.total * float(adm.get("min_free_percent", 15)) / 100))
-    out.append(("nvme", scratch, floor, usage.free))
+    budget = budget if budget is not None else nvme_budget(cfg)
+    if budget is not None:
+        out.append(("nvme", capacity.spec_of(cfg)["disk"], budget["floor"], budget["free"]))
+    else:
+        usage = shutil.disk_usage(scratch)
+        floor = int(repo_spec(cfg, repo).get("min_job_free_bytes", cfg.get("min_job_free_bytes", 32 * GIB)))
+        floor = max(floor, int(usage.total * float(adm.get("min_free_percent", 15)) / 100))
+        out.append(("nvme", scratch, floor, usage.free))
     for name, spec in {**DEFAULT_DISKS, **(adm.get("disks") or {})}.items():
         if not spec or not os.path.isdir(spec.get("path", "")):
             continue
@@ -253,12 +275,20 @@ def shortages(cfg, repo, stage, step, memory=None, scratch=None):
     free = memory_headroom(adm)
     if free < need:
         out.append(("memory", f"memory headroom {human(free)} < {human(need)}"))
-    for name, path, floor, avail in disk_floors(cfg, repo, scratch):
+    budget = nvme_budget(cfg)
+    floors = disk_floors(cfg, repo, scratch, budget)
+    for name, path, floor, avail in floors:
         if avail < floor:
-            out.append(("disk", f"{name} ({path}) free {human(avail)} < {human(floor)}"))
-    return out, dict(memory_required=need, memory_available=free,
-                     disks={n: dict(path=p, required=f, available=a) for n, p, f, a in
-                            disk_floors(cfg, repo, scratch)})
+            why = f" = {capacity.floor_text(budget)}" if name == "nvme" and budget is not None else ""
+            out.append(("disk", f"{name} ({path}) free {human(avail)} < {human(floor)}{why}"))
+    facts = dict(memory_required=need, memory_available=free,
+                 disks={n: dict(path=p, required=f, available=a) for n, p, f, a in floors})
+    if budget is not None:
+        facts["nvme_budget"] = {k: budget[k] for k in ("live_reserve", "ci_headroom", "job_allowance", "slack",
+                                                        "other_used", "ci_caps")}
+        facts["nvme_budget"]["stores"] = {n: dict(used=r["used"], cap=r["effective_cap"], headroom=r["headroom"])
+                                          for n, r in budget["stores"].items()}
+    return out, facts
 
 
 def measured_peak(log, field, step=None, days=30):

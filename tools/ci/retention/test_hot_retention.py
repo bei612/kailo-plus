@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -55,20 +56,32 @@ class Policy(unittest.TestCase):
                                  "/var/lib/kailo-ci/ci-fs/dev-check/slot-1/test-target",
                                  "/var/lib/kailo-ci/ci-fs/dev-check/slot-2/test-target",
                                  "/var/lib/kailo-ci/ci-fs/dev-check/slot-3/test-target",
+                                 "/var/lib/kailo-ci/bun-cache/kailo-macro",
                                  "/volumes/data/kailo/capacity/dep-cache/sccache/data"])
         self.assertEqual(policy["grace_seconds"], 2 * HOUR)
-        # NVMe budget (2026-11-23): three CI target slots of 27 GiB, kailo-dev-check slot 0 only (target 15 GiB,
-        # test-target 10 GiB), slots 1-3 at the 1 GiB minimum for both, the release build directory 28 GiB; all on ci-fs
-        self.assertEqual(sum(r.get("max_bytes", 0) for r in policy["roots"] if r["path"].startswith("/var/lib/kailo-ci/")),
-                         140 * 2**30)
+        # NVMe capacity budget (2026-11-29, config.json capacity): one CI target slot of 27 GiB between jobs (slots 2-3
+        # at the 1 GiB minimum, concurrency 1), the release build directory 24 GiB, kailo-dev-check slot 0 only (target
+        # 12 GiB, test-target 28 GiB: one --test run measured 28.4G), its slots 1-3 at 1 GiB for both: 99 GiB of caps
+        # inside ci-fs; the real ones (without the 1 GiB minimums of unused slots) with sccache 24 GiB, one job's growth
+        # 28 GiB (envguard's ci-fs floor), the checkout and XFS fit the 150 GiB image; the bun cache 8 GiB on the root
+        roots = [r for r in policy["roots"] if r["path"].startswith("/var/lib/kailo-ci/")]
+        cifs = [r for r in roots if r["path"].startswith(("/var/lib/kailo-ci/ci-fs/", "/var/lib/kailo-ci/check-target/"))]
+        self.assertEqual(sum(r.get("max_bytes", 0) for r in cifs), 99 * 2**30)
+        real = sum(r["max_bytes"] for r in cifs if r.get("max_bytes", 0) > 2**30)
+        self.assertLessEqual(real + (24 + 28 + 2 + 2) * 2**30, 150 * 2**30)
+        self.assertEqual(sum(r.get("max_bytes", 0) for r in roots) - sum(r.get("max_bytes", 0) for r in cifs), 8 * 2**30)
         # 4T disk: the image builds' shared compile cache (sccache WebDAV), 50 GiB, key partitions idle 14 days go
         sccache = next(r for r in policy["roots"] if r["path"].endswith("/dep-cache/sccache/data"))
         self.assertEqual((sccache["max_bytes"], sccache["max_idle_seconds"]), (50 * 2**30, 14 * DAY))
         # default builder: same limit as daemon.json builder.gc; kailo-builder: buildkitd.toml's total GC cap (state on
-        # NVMe since 2026-11-22; 90GB since 2026-11-24 so the Rust target cache mounts survive GC)
+        # NVMe since 2026-11-22; 90GB from 2026-11-24 so the Rust target cache mounts survive GC; 34GB from 2026-11-29,
+        # the NVMe capacity budget, with the layers exported to the release registry on the 4T disk)
         self.assertEqual(policy["docker_build_cache"]["keep_storage"], "10GB")
         self.assertEqual(policy["docker_build_cache"]["builders"],
-                         ["default", dict(name="kailo-builder", keep_storage="90GB")])
+                         ["default", dict(name="kailo-builder", keep_storage="34GB")])
+        buildkitd = open(os.path.join(os.path.dirname(__file__), "..", "registry-mirror", "buildkitd.toml")).read()
+        caps = re.findall(r'maxUsedSpace = "(\d+)GB"', buildkitd)
+        self.assertEqual(max(int(c) for c in caps), 34)
 
     def test_invalid_policies_are_refused(self):
         for bad in (dict(grace_seconds=60, roots=[dict(path="/a", max_idle_seconds=DAY)]),

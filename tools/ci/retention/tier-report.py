@@ -7,6 +7,9 @@ cap, the shmem (tmpfs) held in the Kailo slice, and flags: a path over its cap, 
 and any directory under the NVMe watch roots that is not declared and exceeds `undeclared_bytes` (an uncapped cache);
 `budgets` (OPS-05): measured memory/tmpfs/target peaks of CI parts and image builds against their limits (>= 30 % headroom).
 `lanes`: the CI lane health the lane watchdog writes (tools/ci/service/lanes.py); a lane down or a stale file is flagged.
+`capacity`: the NVMe capacity budget kailo-ci-capacity.timer writes (tools/ci/service/capacity.py): every raised
+condition (reserve breached, budget over-committed, slack low, a store over its cap, a cap enforced above its budget,
+watched deployment data over its cap) and a stale status are flagged.
 Writes <report_dir>/<YYYY-MM>.json and prints a summary; exit status 1 when anything is flagged. Read-only.
 """
 import argparse
@@ -37,6 +40,8 @@ def du(path):
 def human(n):
     if n is None:
         return "?"
+    if n < 0:
+        return "-" + human(-n)
     for unit in ("T", "G", "M", "K"):
         if n >= UNITS[unit]:
             return f"{n / UNITS[unit]:.1f}{unit}"
@@ -147,6 +152,32 @@ def lanes(path, flags, stale_after=300):
             "states": {row["unit"]: row["state"] for row in health.get("lanes") or []}}
 
 
+CAPACITY_STATUS = "/var/lib/kailo-ci/queue/capacity/status.json"
+
+
+def capacity(path, flags, stale_after=1800):
+    """The NVMe capacity budget (capacity.py run, every 5 minutes): its raised conditions, and a status the timer
+    stopped refreshing."""
+    try:
+        with open(path) as source:
+            status = json.load(source)
+    except (OSError, ValueError):
+        flags.append(f"capacity: no budget status at {path} (kailo-ci-capacity.timer not installed?)")
+        return None
+    age = datetime.datetime.now(datetime.timezone.utc).timestamp() - float(status.get("at") or 0)
+    if age > stale_after:
+        flags.append(f"capacity: status {int(age)} s old (kailo-ci-capacity.timer stopped?)")
+    for problem in status.get("problems") or []:
+        flags.append(f"capacity: {problem['condition']}: {problem['detail']}")
+    b = status.get("budget") or {}
+    return {"at": status.get("at"), "enforce": status.get("enforce"),
+            **{k: b.get(k) for k in ("total", "free", "live_reserve", "ci_headroom", "job_allowance", "floor", "slack",
+                                     "ci_used", "ci_caps", "other_used")},
+            "stores": {n: {k: r.get(k) for k in ("used", "effective_cap", "headroom")}
+                       for n, r in (b.get("stores") or {}).items()},
+            "watch": {n: {k: r.get(k) for k in ("used", "cap")} for n, r in (status.get("watch") or {}).items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", default=os.path.join(os.path.dirname(os.path.realpath(__file__)), "policy.json"))
@@ -159,6 +190,8 @@ def main():
         entry = {"mount": tier["mount"], "total": total, "free": free, "paths": []}
         if free * 100 < total * tier.get("min_free_pct", 0):
             flags.append(f"{name}: free {human(free)} under {tier['min_free_pct']}% of {human(total)}")
+        if tier.get("min_free") and free < size_of(tier["min_free"]):
+            flags.append(f"{name}: free {human(free)} under {tier['min_free']}")
         declared = set()
         for item in tier.get("paths", []):
             declared.add(os.path.realpath(item["path"]))
@@ -187,6 +220,7 @@ def main():
     report["tmpfs_shmem"] = {g: shmem(g) for g in tiers.get("tmpfs_groups", [])}
     report["budgets"] = budgets(tiers.get("budgets"), flags)
     report["lanes"] = lanes(tiers.get("lane_health", LANE_HEALTH), flags)
+    report["capacity"] = capacity(tiers.get("capacity_status", CAPACITY_STATUS), flags)
     report["flags"] = flags
     os.makedirs(tiers["report_dir"], exist_ok=True)
     out = os.path.join(tiers["report_dir"], f"{report['at'][:7]}.json")
@@ -205,6 +239,12 @@ def main():
     if report["lanes"]:
         print("lanes: " + ", ".join(f"{u} {st}" for u, st in sorted(report["lanes"]["states"].items())) +
               f"; re-armed {report['lanes']['rearms'] or {}}")
+    c = report["capacity"]
+    if c and c.get("total"):
+        print(f"capacity: free {human(c['free'])}, floor {human(c['floor'])} (reserve {human(c['live_reserve'])} + CI "
+              f"headroom {human(c['ci_headroom'])} + allowance {human(c['job_allowance'])}), slack {human(c['slack'])}; "
+              f"CI {human(c['ci_used'])} of caps {human(c['ci_caps'])}, other {human(c['other_used'])}"
+              + ("" if c.get("enforce") else " [report only]"))
     print("flags: " + ("; ".join(flags) if flags else "none") + f"\nreport: {out}")
     return 1 if flags else 0
 

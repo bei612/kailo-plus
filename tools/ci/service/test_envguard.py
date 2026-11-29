@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OPS-05 tests of the environment guard and the worker's environment retry. Run on the CI node (real cgroups, disks
+"""OPS-05 tests of the environment guard, the NVMe capacity budget (capacity.py) and the worker's environment retry. Run on the CI node (real cgroups, disks
 and Kailo dockerd; a scratch queue and config, no CI job):  python3 -I -B tools/ci/service/test_envguard.py"""
 import json
 import os
@@ -10,6 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import capacity  # noqa: E402
 import envguard  # noqa: E402
 
 # Never the real Kailo dockerd: the sweep of a scratch queue would see every CI container as orphaned.
@@ -107,6 +108,171 @@ class Config(unittest.TestCase):
         self.assertEqual([k for k, _ in short], ["memory"])
         short, _ = envguard.shortages(cfg, "kailo-macro", "check-step", "lint", memory=1 << 20)
         self.assertEqual(short, [])
+
+
+GIB = 1 << 30
+
+
+def budget_spec(root, **extra):
+    """A capacity section over scratch stores: a sparse loop image and two directories."""
+    image = os.path.join(root, "ci-cache.xfs")
+    with open(image, "wb") as sink:
+        sink.truncate(10 * GIB)          # sparse: 10 GiB apparent, nothing allocated yet
+        sink.write(b"x" * (1 << 20))     # 1 MiB allocated
+        os.fsync(sink.fileno())
+    for d in ("nm", "bun"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    with open(os.path.join(root, "nm", "blob"), "wb") as sink:
+        sink.write(os.urandom(1 << 20))
+    spec = dict(enforce=True, disk=root, live_reserve="1M", job_allowance="0", warn_slack="0",
+                status=os.path.join(root, "capacity", "status.json"),
+                alerts=os.path.join(root, "capacity", "alerts.jsonl"), metrics_dir="",
+                stores={"ci-fs": dict(path=image, kind="loop", cap="10G"),
+                        "node-modules": dict(path=os.path.join(root, "nm"), cap="2G"),
+                        "bun": dict(path=os.path.join(root, "bun"), cap="1G")})
+    spec.update(extra)
+    return spec
+
+
+class Budget(unittest.TestCase):
+    """NVMe capacity budget (capacity.py) and the envguard floor derived from it."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=BASE)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def spec(self, **extra):
+        return {**capacity.DEFAULTS, **budget_spec(self.root, **extra)}
+
+    def test_floor_is_reserve_plus_headroom_plus_allowance(self):
+        spec = self.spec(live_reserve="40G", job_allowance="10G")
+        now = 1_000_000
+        measured = {"ci-fs": dict(kind="loop", used=30 * GIB, enforced_cap=136 * GIB, measured_at=now),
+                    "node-modules": dict(used=11 * GIB, measured_at=now), "bun": dict(used=3 * GIB, measured_at=now)}
+        spec["stores"]["ci-fs"]["cap"] = "136G"
+        spec["stores"]["node-modules"]["cap"] = "14G"
+        spec["stores"]["bun"]["cap"] = "8G"
+        b = capacity.evaluate(spec, 475 * GIB, 200 * GIB, measured, now=now)
+        self.assertEqual(b["ci_headroom"], (106 + 3 + 5) * GIB)
+        self.assertEqual(b["floor"], (40 + 114 + 10) * GIB)
+        self.assertTrue(b["admission_ok"])
+        self.assertEqual(b["slack"], (200 - 164) * GIB)
+        self.assertEqual(b["other_used"], (475 - 200 - 44) * GIB)
+        # CI growth inside the stores moves free and the headroom together: admission does not change.
+        measured["ci-fs"]["used"] += 50 * GIB
+        self.assertEqual(capacity.evaluate(spec, 475 * GIB, 150 * GIB, measured, now=now)["slack"], b["slack"])
+        # Non-CI growth eats the slack, then the reserve.
+        b = capacity.evaluate(spec, 475 * GIB, 100 * GIB, measured, now=now)
+        self.assertFalse(b["admission_ok"])
+        self.assertIn("overcommit", [p["condition"] for p in b["problems"]])
+        b = capacity.evaluate(spec, 475 * GIB, 30 * GIB, measured, now=now)
+        self.assertEqual(b["problems"][0]["condition"], "reserve")
+
+    def test_loop_image_size_is_the_hard_cap(self):
+        spec = self.spec()
+        now = 1_000_000
+        measured = {"ci-fs": dict(kind="loop", used=93 * GIB, enforced_cap=240 * GIB, measured_at=now)}
+        b = capacity.evaluate(spec, 475 * GIB, 100 * GIB, measured, now=now)
+        self.assertEqual(b["stores"]["ci-fs"]["effective_cap"], 240 * GIB)   # not the 10G budget
+        self.assertEqual(b["stores"]["ci-fs"]["headroom"], 147 * GIB)
+        self.assertIn("budget-mismatch:ci-fs", [p["condition"] for p in b["problems"]])
+
+    def test_stale_or_missing_measurement_counts_as_empty(self):
+        spec = self.spec(max_age=600)
+        now = 1_000_000
+        measured = {"node-modules": dict(used=GIB, measured_at=now - 3600)}
+        b = capacity.evaluate(spec, 100 * GIB, 50 * GIB, measured, now=now)
+        self.assertEqual(b["stores"]["node-modules"]["headroom"], 2 * GIB)
+        self.assertFalse(b["stores"]["node-modules"]["fresh"])
+        self.assertEqual(b["stores"]["bun"]["headroom"], GIB)
+
+    def test_builder_gc_cap_above_the_store_cap_counts(self):
+        spec = self.spec()
+        now = 1_000_000
+        measured = {"bun": dict(used=0, measured_at=now, enforced_cap=90 * GIB)}
+        b = capacity.evaluate(spec, 475 * GIB, 300 * GIB, measured, now=now)
+        self.assertEqual(b["stores"]["bun"]["effective_cap"], 90 * GIB)
+        self.assertIn("budget-mismatch:bun", [p["condition"] for p in b["problems"]])
+
+    def test_gc_cap_parses_buildx_inspect(self):
+        out = ("GC Policy rule#0:\n  All:            false\n  Filters:        type==source.local\n"
+               "  Max Used Space: 20GiB\nGC Policy rule#3:\n  All:            true\n  Reserved Space: 8GiB\n"
+               "  Max Used Space: 34GiB\n")
+
+        class R:
+            stdout = out
+        self.assertEqual(capacity.gc_cap("kailo-builder", run=lambda *a, **k: R()), 34 * GIB)
+        R.stdout = ""
+        self.assertIsNone(capacity.gc_cap("kailo-builder", run=lambda *a, **k: R()))
+
+    def test_measure_loop_and_dirs(self):
+        spec = self.spec()
+        m = capacity.measure(spec, now=1000)
+        self.assertEqual(m["ci-fs"]["enforced_cap"], 10 * GIB)
+        self.assertLess(m["ci-fs"]["used"], 64 << 20)      # sparse: only what was written
+        self.assertGreaterEqual(m["node-modules"]["used"], 1 << 20)
+        # dir stores are carried over within measure_every
+        again = capacity.measure(spec, previous=m, now=1000 + spec["measure_every"] - 1,
+                                 du=lambda paths: self.fail("re-measured"))
+        self.assertEqual(again["node-modules"]["used"], m["node-modules"]["used"])
+
+    def test_run_writes_status_metrics_and_transitions(self):
+        cfg = dict(capacity=budget_spec(self.root, live_reserve="1M"))
+        status, code = capacity.run(cfg, say=lambda text: None)
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(cfg["capacity"]["status"]))
+        prom = open(os.path.join(self.root, "capacity", "kailo_ci_capacity.prom")).read()
+        for metric in ("kailo_ci_capacity_floor_bytes", "kailo_ci_capacity_admission_ok 1",
+                       'kailo_ci_capacity_store_used_bytes{store="ci-fs"}', "kailo_ci_capacity_timestamp_seconds"):
+            self.assertIn(metric, prom)
+        cfg["capacity"]["live_reserve"] = "1000t"     # no disk has that much free: reserve breached
+        cleaned = []
+        status, code = capacity.run(cfg, say=lambda text: None, cleanup=cleaned.append)
+        self.assertEqual(code, capacity.FINDING)
+        self.assertEqual(len(cleaned), 1)
+        cfg["capacity"]["live_reserve"] = "1M"
+        capacity.run(cfg, say=lambda text: None)
+        events = [json.loads(line) for line in open(cfg["capacity"]["alerts"])]
+        self.assertEqual([(e["event"], e["condition"]) for e in events if e["condition"] == "reserve"],
+                         [("raised", "reserve"), ("cleared", "reserve")])
+        self.assertIn('kailo_ci_capacity_condition{condition="reserve"} 0',
+                      open(os.path.join(self.root, "capacity", "kailo_ci_capacity.prom")).read())
+
+    def test_envguard_floor_from_the_budget(self):
+        cfg, _ = scratch_config(self.root)
+        cfg["capacity"] = budget_spec(self.root, live_reserve="1M")
+        capacity.run(cfg, say=lambda text: None)          # the timer's du figures for the dir stores
+        floors = {n: (f, a) for n, _, f, a in envguard.disk_floors(cfg, "kailo-macro", self.root)}
+        budget = capacity.current(cfg)
+        self.assertEqual(floors["nvme"][0], budget["floor"])
+        self.assertLessEqual(budget["floor"], 13 * GIB + (1 << 20))   # 1M reserve + 10G loop + 2G + 1G dirs, less use
+        short, facts = envguard.shortages(cfg, "kailo-macro", "check-step", "lint", memory=1 << 20)
+        if floors["nvme"][1] >= floors["nvme"][0]:     # the node's disk has more free than this tiny budget's floor
+            self.assertEqual([t for k, t in short if t.startswith("nvme")], [])
+        self.assertIn("nvme_budget", facts)
+        cfg["capacity"]["live_reserve"] = "1000t"
+        short, _ = envguard.shortages(cfg, "kailo-macro", "check-step", "lint", memory=1 << 20)
+        self.assertTrue(any("live reserve" in text for kind, text in short if kind == "disk"), short)
+        # report only: the legacy floor (min_free_percent of the scratch disk, min_job_free_bytes)
+        cfg["capacity"]["enforce"] = False
+        floors = {n: f for n, _, f, _ in envguard.disk_floors(cfg, "kailo-macro", self.root)}
+        total = shutil.disk_usage(self.root).total
+        self.assertEqual(floors["nvme"], max(1 << 20, int(total * 1 / 100)))
+        del cfg["capacity"]
+        self.assertIsNone(envguard.nvme_budget(cfg))
+
+    def test_ci_fs_floor_takes_min_free(self):
+        cfg, _ = scratch_config(self.root, disks={"ci-fs": dict(path=self.root, min_free="3G")})
+        floors = {n: f for n, _, f, _ in envguard.disk_floors(cfg, "kailo-macro", self.root)}
+        self.assertEqual(floors["ci-fs"], 3 * GIB)
+
+    def test_units(self):
+        units = capacity.render("/volumes/kailo/ci")
+        self.assertIn("SuccessExitStatus=3", units["kailo-ci-capacity.service"])
+        self.assertIn("StartLimitIntervalSec=0", units["kailo-ci-capacity.service"])
+        self.assertIn("OnUnitInactiveSec=300", units["kailo-ci-capacity.timer"])
 
 
 class WorkerRetry(unittest.TestCase):
