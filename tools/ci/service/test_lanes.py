@@ -51,6 +51,15 @@ def fake_show(states):
     return show
 
 
+def text(path):
+    with open(path, encoding="utf-8") as source:
+        return source.read()
+
+
+def jsonl(path):
+    return [json.loads(line) for line in text(path).splitlines()]
+
+
 def facts(cfg, states):
     return fake_show(states)(lanes.all_units(cfg))
 
@@ -146,8 +155,9 @@ class Health(unittest.TestCase):
 
     def test_start_limit_hit_path_is_down(self):
         self.request(age=7200)
-        health = lanes.assess(self.cfg, facts(self.cfg, {"kailo-ci-lane.path": dict(ActiveState="failed",
-                                                                             Result="unit-start-limit-hit")}))
+        health = lanes.assess(self.cfg, facts(self.cfg, {
+            "kailo-ci-lane.path": dict(ActiveState="failed", Result="unit-start-limit-hit"),
+            "kailo-ci-lane-2.service": dict(ActiveState="activating")}))  # slot 2 is busy, slot 1 dead
         self.assertEqual(health["down"], ["kailo-ci-lane"])
         row = [r for r in health["lanes"] if r["unit"] == "kailo-ci-lane"][0]
         self.assertIn("unit-start-limit-hit", " ".join(row["problems"]))
@@ -199,33 +209,33 @@ class Health(unittest.TestCase):
         stored = lanes.read_health(self.cfg["queue"])
         self.assertFalse(stored["stale"])
         self.assertEqual(stored["rearms"], {"kailo-ci-lane-2": 1})
-        prom = open(os.path.join(self.root, "metrics", "kailo_ci_lanes.prom")).read()
+        prom = text(os.path.join(self.root, "metrics", "kailo_ci_lanes.prom"))
         self.assertIn('kailo_ci_lane_up{unit="kailo-ci-lane-2",lane="lane",slot="2"} 1', prom)
         self.assertIn('kailo_ci_lane_rearms_total{unit="kailo-ci-lane-2"} 1', prom)
-        alerts = [json.loads(line) for line in open(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))]
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
         self.assertEqual([a["kind"] for a in alerts], ["rearmed"])
 
     def test_watchdog_reports_down_without_rearm_and_alerts_recovery(self):
         down = fake_show({"kailo-ci-worker.path": dict(ActiveState="inactive", Result="success")})
         health = lanes.watchdog(self.cfg, rearm=False, show=down, run=None)
         self.assertEqual(health["down"], ["kailo-ci-worker"])
-        prom = open(os.path.join(lanes.state_dir(self.cfg), "kailo_ci_lanes.prom")).read()
+        prom = text(os.path.join(lanes.state_dir(self.cfg), "kailo_ci_lanes.prom"))
         self.assertIn('kailo_ci_lane_up{unit="kailo-ci-worker",lane="release",slot="1"} 0', prom)
         lanes.watchdog(self.cfg, rearm=False, show=fake_show({}), run=None)
-        alerts = [json.loads(line) for line in open(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))]
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
         self.assertEqual([(a["kind"], a["unit"]) for a in alerts], [("recovered", "kailo-ci-worker")])
 
     def test_alert_hook(self):
         show = fake_show({"kailo-ci-lane.path": dict(ActiveState="failed", Result="trigger-limit-hit")})
         lanes.alert(self.cfg, "kailo-ci-lane.path", show=show)
-        alerts = [json.loads(line) for line in open(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl"))]
+        alerts = jsonl(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")
         self.assertEqual(alerts[0]["result"], "trigger-limit-hit")
         self.assertEqual(lanes.read_health(self.cfg["queue"])["down"], ["kailo-ci-lane"])
 
     def test_alert_log_is_bounded(self):
         for i in range(lanes.ALERT_KEEP + 20):
             lanes.append_alert(self.cfg, dict(kind="failed", unit=f"u{i}"))
-        lines = open(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")).readlines()
+        lines = text(os.path.join(lanes.state_dir(self.cfg), "alerts.jsonl")).splitlines()
         self.assertEqual(len(lines), lanes.ALERT_KEEP)
         self.assertEqual(json.loads(lines[-1])["unit"], f"u{lanes.ALERT_KEEP + 19}")
 
@@ -349,7 +359,7 @@ class WorkerFaults(unittest.TestCase):
         for _ in range(8):
             self.w.fault(OSError(errno.EIO, "io"))
         self.assertEqual(self.sleeps, [15, 30, 60, 120, 240, 300, 300, 300])
-        fault = json.load(open(os.path.join(lanes.state_dir(self.cfg), "fault-kailo-ci-lane.json")))
+        fault = json.loads(text(os.path.join(lanes.state_dir(self.cfg), "fault-kailo-ci-lane.json")))
         self.assertEqual(fault["count"], 8)
         self.w.fault_cleared()
         self.assertFalse(os.path.exists(os.path.join(lanes.state_dir(self.cfg), "fault-kailo-ci-lane.json")))
