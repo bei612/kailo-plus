@@ -51,6 +51,10 @@ def fake_show(states):
     return show
 
 
+def facts(cfg, states):
+    return fake_show(states)(lanes.all_units(cfg))
+
+
 class Generator(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(dir=BASE)
@@ -136,13 +140,13 @@ class Health(unittest.TestCase):
         return path
 
     def test_all_up(self):
-        health = lanes.assess(self.cfg, fake_show({}))
+        health = lanes.assess(self.cfg, facts(self.cfg, {}))
         self.assertTrue(health["ok"])
         self.assertEqual({r["state"] for r in health["lanes"]}, {"up"})
 
     def test_start_limit_hit_path_is_down(self):
         self.request(age=7200)
-        health = lanes.assess(self.cfg, fake_show({"kailo-ci-lane.path": dict(ActiveState="failed",
+        health = lanes.assess(self.cfg, facts(self.cfg, {"kailo-ci-lane.path": dict(ActiveState="failed",
                                                                              Result="unit-start-limit-hit")}))
         self.assertEqual(health["down"], ["kailo-ci-lane"])
         row = [r for r in health["lanes"] if r["unit"] == "kailo-ci-lane"][0]
@@ -152,19 +156,19 @@ class Health(unittest.TestCase):
 
     def test_stalled_queue_is_down_but_a_running_job_is_not(self):
         self.request(age=lanes.STALL_SECONDS + 60)
-        self.assertEqual(lanes.assess(self.cfg, fake_show({}))["down"], ["kailo-ci-lane", "kailo-ci-lane-2"])
+        self.assertEqual(lanes.assess(self.cfg, facts(self.cfg, {}))["down"], ["kailo-ci-lane", "kailo-ci-lane-2"])
         busy = {"kailo-ci-lane.service": dict(ActiveState="activating"),
                 "kailo-ci-lane-2.service": dict(ActiveState="activating")}
-        self.assertTrue(lanes.assess(self.cfg, fake_show(busy))["ok"])
+        self.assertTrue(lanes.assess(self.cfg, facts(self.cfg, busy))["ok"])
 
     def test_fresh_request_is_not_a_stall(self):
         self.request(age=5)
-        self.assertTrue(lanes.assess(self.cfg, fake_show({}))["ok"])
+        self.assertTrue(lanes.assess(self.cfg, facts(self.cfg, {}))["ok"])
 
     def test_degraded(self):
         lanes.atomic_write(os.path.join(lanes.state_dir(self.cfg), "fault-kailo-ci-lane.json"),
                            json.dumps(dict(error="OSError(28)")))
-        health = lanes.assess(self.cfg, fake_show({"kailo-ci-feedback.service": dict(ActiveState="failed",
+        health = lanes.assess(self.cfg, facts(self.cfg, {"kailo-ci-feedback.service": dict(ActiveState="failed",
                                                                                     Result="exit-code")}))
         self.assertTrue(health["ok"])
         states = {r["unit"]: r["state"] for r in health["lanes"]}
@@ -173,9 +177,9 @@ class Health(unittest.TestCase):
 
     def test_extra_path_watched_when_installed(self):
         show = fake_show({"kailo-ci-cleanup.path": dict(ActiveState="failed", Result="unit-start-limit-hit")})
-        self.assertEqual(lanes.assess(self.cfg, show)["down"], ["kailo-ci-cleanup"])
+        self.assertEqual(lanes.assess(self.cfg, show(lanes.all_units(self.cfg)))["down"], ["kailo-ci-cleanup"])
         absent = fake_show({"kailo-ci-cleanup.path": dict(LoadState="not-found", ActiveState="inactive")})
-        self.assertTrue(lanes.assess(self.cfg, absent)["ok"])
+        self.assertTrue(lanes.assess(self.cfg, absent(lanes.all_units(self.cfg)))["ok"])
 
     def test_watchdog_rearms_records_and_recovers(self):
         states = {"kailo-ci-lane-2.path": dict(ActiveState="failed", Result="unit-start-limit-hit")}
@@ -227,7 +231,7 @@ class Health(unittest.TestCase):
 
     def test_stale_or_missing_health(self):
         self.assertFalse(lanes.read_health(self.cfg["queue"])["ok"])
-        lanes.store(self.cfg, lanes.assess(self.cfg, fake_show({}), at=time.time() - 3600), {})
+        lanes.store(self.cfg, lanes.assess(self.cfg, facts(self.cfg, {}), at=time.time() - 3600), {})
         health = lanes.read_health(self.cfg["queue"])
         self.assertTrue(health["stale"])
         self.assertFalse(health["ok"])
