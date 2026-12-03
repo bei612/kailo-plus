@@ -342,8 +342,10 @@ if [ "$slots" -gt 1 ]; then
   others=()
   for ((i = 0; i < slots; i++)); do
     [ "$i" -ne "$slot" ] || continue
-    # busy (its lock held) and its container up; a busy slot still starting its container is not counted
-    if ! flock -n "$(slot_dir "$i")/dev-check.lock" true 2>/dev/null &&
+    # admitted (its marker), still busy (its lock held: a crashed run releases it, so a stale marker never counts) and
+    # its container up. A slot that holds its lock but still waits for admission reserves nothing: counting it made
+    # two waiting runs reserve memory for each other and neither was admitted (2026-12-03, 59 minutes idle).
+    if [ -f "$(slot_dir "$i")/admitted" ] && ! flock -n "$(slot_dir "$i")/dev-check.lock" true 2>/dev/null &&
        [ "$(docker inspect -f '{{.State.Running}}' "$(slot_container "$i")" 2>/dev/null)" = true ]; then
       others+=("$(slot_container "$i")")
     fi
@@ -367,6 +369,10 @@ print(expect + reserve, reserve)' "$admission_memory") || true
 fi
 python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check --memory "$need" \
   --wait "$max_wait" || exit $?
+# Admitted: other slots now reserve for this run (see above) until it ends.
+admitted="$(slot_dir "$slot")/admitted"
+: >"$admitted"
+trap 'rm -f "$admitted"' EXIT
 exec 5>&-
 # dev_check.compile_under_heavy_lock (default true): false lets the compile run beside an image build or a verify's
 # test phase. Admission then rests on the memory preflight above and the container's own cpus/memory limits; the
