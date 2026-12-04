@@ -495,7 +495,17 @@ test_run() {  # test_run <container name> <network> <env file...> -- <command...
     -v "$src:/src" -w /src -v "$mirror:$mirror:ro" -v "$cache:/cache" -v "$test_target:/cache/target" "${nm_mounts[@]}" \
     -v "$root/ids/passwd:/etc/passwd:ro" -v "$root/ids/group:/etc/group:ro" --tmpfs /deno-scratch:rw,size=2g,mode=1777 \
     -v "$cache/cargo-registry:/usr/local/cargo/registry" -v "$cache/cargo-git:/usr/local/cargo/git" \
-    "${envs[@]}" "$image" "$@" 9>&- 7>&- 6>&- 5>&-
+    "${envs[@]}" "${test_run_extra[@]}" "$image" "$@" 9>&- 7>&- 6>&- 5>&-
+}
+test_run_extra=()  # further `docker run` arguments of the next test_run (the sandbox container's, sandbox_load)
+# The Deno sandbox tests' container exactly as the CI starts it: the branch's kailo/ci/sandbox.sh (sandbox_docker_args,
+# e.g. the hosts entry for `localhost.` a container without a network has no resolver for), sourced as check.sh sources
+# it. A branch without the file gets none, as its check.sh gave.
+sandbox_load() {
+  sandbox_docker_args=()
+  [ -f "$src/kailo/ci/sandbox.sh" ] || return 0
+  # shellcheck source=/dev/null
+  . "$src/kailo/ci/sandbox.sh"
 }
 up_wait() {  # up_wait <what> <seconds> <command...>
   local what=$1 n=$2; shift 2
@@ -653,7 +663,9 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
       if [ -f "$src/.git/kailo-test-sandbox" ]; then   # steps.sh test selected code_execution: no network, as in the CI
         printf '\n===== %s =====\n' "nextest sandbox"
         t0=$(date +%s); rc=0
+        sandbox_load && test_run_extra=("${sandbox_docker_args[@]}")
         test_run "$tsvc-sandbox" none "$sdir/test.env" -- bash kailo/ci/steps.sh test-sandbox || rc=$?
+        test_run_extra=()
         record "nextest sandbox" "$rc" "$t0"
       fi
       rm -f "$sdir/test.env" "$sdir/test-services.env"
