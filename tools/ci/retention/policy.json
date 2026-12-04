@@ -293,6 +293,7 @@
       }
     },
     "budgets": {
+      "target_slot_limit": "125G",
       "window_days": 30,
       "headroom": 0.3,
       "ci_peaks": "/volumes/data/kailo/capacity/logs/peaks/ci-peaks.jsonl",

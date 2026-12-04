@@ -41,11 +41,11 @@ BINDS=(/var/lib/kailo-ci/check-target/kailo-macro /var/lib/kailo-ci/sccache/kail
 # CHECK_SLOT_CAP_GB / CHECK_RELEASE_CAP_GB (check.sh), CHECK_SCCACHE_SIZE (sccache), dev_check.target_cap_gb and
 # test_target_cap_gb, enforced again hourly by hot-retention (policy.json max_bytes); the quota is the backstop. The
 # tree directories are never removed (check.sh and the retention delete inside them), so they keep their project.
-# 2026-11-29 on the dedicated Kailo disk: two CI slots (a verify grows one to ~90G), release 40G, sccache 60G,
+# 2026-11-29 on the dedicated Kailo disk: two CI slots (a verify grows one to ~90G; 125g = 1.3 x the largest run peak), release 40G, sccache 60G,
 # three kailo-dev-check slots of 72G.
 QUOTAS=(
-  "check-target/slot1 7101 95g"
-  "check-target/slot2 7102 95g"
+  "check-target/slot1 7101 125g"
+  "check-target/slot2 7102 125g"
   "check-target/slot3 7103 2g"
   "check-target/release 7104 48g"
   "sccache 7110 66g"

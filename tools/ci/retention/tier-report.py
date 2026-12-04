@@ -119,7 +119,9 @@ def budgets(spec, flags):
              limits.get("check_memory"), src)
         take("PostgreSQL tmpfs", row.get("pg_shmem_peak"), limits.get("pg_tmpfs"), src)
         take("PostgreSQL memory", row.get("pg_mem_peak"), limits.get("pg_memory"), src)
-        take("target slot", row.get("target_bytes"), limits.get("slot_cap"), src)
+        # A job's target grows past the between-jobs cap (slot_cap: what retention trims back to) while it runs (a verify
+        # to ~90G); its peak is held against the slot's in-run limit (budgets.target_slot_limit, the ci-fs quota).
+        take("target slot", row.get("target_bytes"), size_of(spec.get("target_slot_limit")) or limits.get("slot_cap"), src)
     for row in rows(spec.get("build_peaks")):
         take(f"builder: {row.get('service')}", row.get("builder_anon_peak") or row.get("builder_mem_peak"),
              row.get("builder_limit"), row.get("image", ""))

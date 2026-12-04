@@ -26,7 +26,7 @@
     },
     "builder": {
       "container": "buildx_buildkit_kailo-builder0",
-      "min_memory": "28g"
+      "min_memory": "34g"
     },
     "postgres_overhead": "2g",
     "test_phase_memory": "20g",
