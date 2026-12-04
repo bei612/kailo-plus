@@ -125,8 +125,25 @@ slot_busy() {  # its lock is held by a run
 
 # -- locks -------------------------------------------------------------------------------------------------------
 # The holder file next to a lock says who has it (informational: the lock itself is the flock).
+# An exclusive request already blocked on <lock> (a release or image build, the CI test phase): flock has no writer
+# preference, so shared holders arriving one after another could keep it waiting indefinitely (2026-12-04: a release
+# waited behind the dev-check slots). The kernel lists blocked requests in /proc/locks as "-> FLOCK ... WRITE" with
+# the file's device (hex major:minor) and inode; a shared taker defers while one exists.
+writer_waiting() {  # writer_waiting <lock file>
+  local d ino id
+  d=$(stat -c %d "$1" 2>/dev/null) && ino=$(stat -c %i "$1") || return 1
+  id=$(printf '%02x:%02x:%s' $(((d >> 8) & 0xfff)) $(((d & 0xff) | ((d >> 12) & 0xfff00))) "$ino")
+  awk -v id="$id" '$2 == "->" && $3 == "FLOCK" && $5 == "WRITE" && $7 == id { found = 1 } END { exit !found }' /proc/locks
+}
 hold() {  # hold <fd> <lock file> <what> [-s]: take the lock (shared with -s), waiting up to max_wait seconds and saying for whom
   local fd=$1 lock=$2 what=$3 mode=${4:-} waited=0 holder
+  if [ "$mode" = -s ] && writer_waiting "$lock"; then
+    say "waiting: an exclusive request (release or image build) is queued on $(basename "$lock"); it goes first"
+    while writer_waiting "$lock"; do
+      sleep 15; waited=$((waited + 15))
+      [ "$waited" -lt "$max_wait" ] || { say "gave up after ${max_wait}s waiting for $(basename "$lock")"; return 75; }
+    done
+  fi
   if ! flock $mode -n "$fd"; then
     holder=$(cat "$lock.holder" 2>/dev/null || echo unknown)
     say "waiting for $(basename "$lock") (held by: $holder)"
