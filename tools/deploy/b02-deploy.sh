@@ -47,7 +47,15 @@ git_mirror_sync() {
 trap 'rc=$?; $rehearse || probe_on || log "WARNING: kailo-probe.timer is not enabled and active"
   [ $rc = 0 ] || log "FAILED (rc=$rc). Snapshots: $B — roll back: b02-rollback.sh $B"' EXIT
 
-git -C $repo fetch -q origin
+# The commit comes from the CI node's own mirror of the repository (kept current by every CI fetch; the release step
+# published this commit's images from it), so a deploy does not depend on GitHub being reachable: B11 lost two attempts
+# to a slow (7 min) and then a refused GitHub fetch. GitHub is only asked when the mirror does not have the commit yet.
+mirror=${KAILO_DEPLOY_MIRROR:-/var/lib/kailo-ci/repo-kailo-macro}
+if [ -d "$mirror" ] && git -C "$mirror" cat-file -e "$c^{commit}" 2>/dev/null; then
+  git -C $repo fetch -q "$mirror" '+refs/remotes/origin/*:refs/remotes/origin/*'
+else
+  git -C $repo fetch -q origin
+fi
 git -C $repo merge-base --is-ancestor 395baa21ee "$c" || { log "$c does not contain B-02a"; exit 1; }
 # (not `git log | grep -q`: under pipefail grep's early exit makes git log fail with SIGPIPE)
 [ -n "$(git -C $repo log -1 --format=%h --grep=B-02b "$c")" ] || { log "$c does not contain B-02b"; exit 1; }
