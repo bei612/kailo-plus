@@ -203,6 +203,14 @@ class Reservations(unittest.TestCase):
                 p.kill()
                 p.wait()
 
+    def test_a_holder_waiting_for_memory_reserves_nothing_until_admitted(self):
+        envguard.reserve(self.cfg, os.getpid(), 18 << 30)  # check.sh's step reservation, nothing started yet
+        self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 18 << 30)
+        envguard.mark_waiting(self.cfg, os.getpid())  # its next phase waits in a preflight
+        self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 0)
+        envguard.reserve(self.cfg, os.getpid(), 30 << 30)  # admitted: rewritten, counts again
+        self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 30 << 30)
+
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
         self.assertEqual(envguard.memory_headroom(adm, 1 << 50), 0)  # never below zero

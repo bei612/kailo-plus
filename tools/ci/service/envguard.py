@@ -163,6 +163,9 @@ def memory_headroom(adm, reserved=0):
 # it has not taken yet, so that part does not count meanwhile: otherwise a job queued on the heavy lock kept room that
 # the lock's holder was waiting for (2026-12-05: a dev-check held the heavy lock waiting for memory that two dev-checks,
 # queued on that lock behind a release, still reserved). Locks never wait on reservations, so no cycle remains.
+# The same holds for a holder waiting in a preflight for more memory (check.sh's next phase): while it waits, its
+# reservation is marked waiting and does not count; admitted, the reservation is rewritten (2026-12-05: a release's
+# idle step reservation kept a verify waiting while the release itself waited for its release-phase room).
 def reservations_dir(cfg):
     return admission(cfg).get("reservations") or os.path.join(cfg["queue"], "reservations")
 
@@ -243,7 +246,7 @@ def reserved_unused(cfg, exclude_pid=None, usage=None):
     expected peak less current use, >= 0."""
     waiting = lock_waiters()
     items = [r for r in reservations(cfg) if (exclude_pid is None or int(r.get("pid", -1)) != int(exclude_pid))
-             and int(r.get("pid", -1)) not in waiting]
+             and int(r.get("pid", -1)) not in waiting and not r.get("waiting")]
     if not items:
         return 0
     usage = container_memory() if usage is None else usage
@@ -286,6 +289,21 @@ def holder_postgres(pid):
     url = env.get(b"DATABASE_URL", b"").decode("utf-8", "replace")
     host = re.split(r"[:/]", url.partition("@")[2])[0] if "@" in url else ""
     return host or None
+
+
+def mark_waiting(cfg, pid):
+    """Flag `pid`'s reservation as waiting (its holder waits in a preflight): it does not count until rewritten."""
+    path = os.path.join(reservations_dir(cfg), f"{int(pid)}.json")
+    try:
+        with open(path, encoding="utf-8") as source:
+            item = json.load(source)
+    except (OSError, ValueError):
+        return
+    if not item.get("waiting"):
+        item["waiting"] = True
+        with open(f"{path}.tmp", "w", encoding="utf-8") as sink:
+            json.dump(item, sink)
+        os.replace(f"{path}.tmp", path)
 
 
 def reserve(cfg, pid, expected, containers=None, what=None):
@@ -664,6 +682,7 @@ def _preflight(cfg, repo, stage, step, memory, wait, say, holder, lock):
         short, _ = shortages(cfg, repo, stage, step, memory, holder=holder)
         if not short:
             return EX_OK
+        mark_waiting(cfg, holder)
         fcntl.flock(lock, fcntl.LOCK_UN)
         if not swept:
             sweep(cfg, say=say)
