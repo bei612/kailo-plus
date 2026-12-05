@@ -159,6 +159,10 @@ def memory_headroom(adm, reserved=0):
 # preflights, dev-check's) records <reservations>/<pid>.json: the holder (the process that asked: check.sh,
 # dev-check.sh), its expected peak and its containers (by name; check.sh's are the kci-macro-<step>-<pid>-... it
 # starts). A reservation lasts while its holder lives: no release step to forget, a crashed holder frees it.
+# A holder that waits for a lock (it, or a process below it, has a blocked request in /proc/locks) is not using what
+# it has not taken yet, so that part does not count meanwhile: otherwise a job queued on the heavy lock kept room that
+# the lock's holder was waiting for (2026-12-05: a dev-check held the heavy lock waiting for memory that two dev-checks,
+# queued on that lock behind a release, still reserved). Locks never wait on reservations, so no cycle remains.
 def reservations_dir(cfg):
     return admission(cfg).get("reservations") or os.path.join(cfg["queue"], "reservations")
 
@@ -214,9 +218,32 @@ def reservations(cfg):
     return live
 
 
+def lock_waiters():
+    """Every process that waits for a lock (blocked requests in /proc/locks), with all its ancestors."""
+    waiting = set()
+    try:
+        with open("/proc/locks") as source:
+            blocked = {int(parts[parts.index("->") + 4]) for parts in (line.split() for line in source)
+                       if "->" in parts and len(parts) > parts.index("->") + 4}
+    except (OSError, ValueError):
+        return waiting
+    for pid in blocked:
+        while pid > 1 and pid not in waiting:
+            waiting.add(pid)
+            try:
+                with open(f"/proc/{pid}/stat") as source:
+                    pid = int(source.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                break
+    return waiting
+
+
 def reserved_unused(cfg, exclude_pid=None, usage=None):
-    """What the live reservations (but `exclude_pid`'s own) may still take: expected peak less current use, >= 0."""
-    items = [r for r in reservations(cfg) if exclude_pid is None or int(r.get("pid", -1)) != int(exclude_pid)]
+    """What the live reservations (but `exclude_pid`'s own, and those of holders waiting for a lock) may still take:
+    expected peak less current use, >= 0."""
+    waiting = lock_waiters()
+    items = [r for r in reservations(cfg) if (exclude_pid is None or int(r.get("pid", -1)) != int(exclude_pid))
+             and int(r.get("pid", -1)) not in waiting]
     if not items:
         return 0
     usage = container_memory() if usage is None else usage

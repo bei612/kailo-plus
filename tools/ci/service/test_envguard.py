@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -184,6 +185,23 @@ class Reservations(unittest.TestCase):
             sink.write(json.dumps(dict(at=now, step="full", part="test:all", mem_anon_peak=27 << 30,
                                        pg_shmem_peak=5 << 30)) + "\n")
         self.assertEqual(envguard.test_phase_memory(self.cfg, "kailo-macro"), 32 << 30)
+
+    def test_a_holder_waiting_for_a_lock_reserves_nothing_meanwhile(self):
+        import subprocess
+        lock = os.path.join(self.root, "heavy.lock")
+        holder = subprocess.Popen(["flock", "-x", lock, "sleep", "30"])  # holds the lock
+        time.sleep(0.5)
+        waiter = subprocess.Popen(["bash", "-c", f"flock -x {lock} true"])  # its child flock blocks
+        try:
+            time.sleep(0.5)
+            envguard.reserve(self.cfg, waiter.pid, 12 << 30, ["kailo-dev-check-1"])
+            envguard.reserve(self.cfg, holder.pid, 5 << 30, ["kailo-dev-check-2"])
+            self.assertIn(waiter.pid, envguard.lock_waiters())
+            self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 5 << 30)  # only the lock holder's
+        finally:
+            for p in (waiter, holder):
+                p.kill()
+                p.wait()
 
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
