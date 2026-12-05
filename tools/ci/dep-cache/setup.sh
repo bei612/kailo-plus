@@ -33,7 +33,10 @@
 #   PYPI_UPSTREAM             PyPI 简单索引上游（默认 https://mirrors.aliyun.com/pypi/simple/：2026-11-29 节点到 files.pythonhosted.org 的 TLS 被重置，pypi.org 上游的文件取不到；清华源 TLS 频繁 EOF；阿里云的索引、文件与 PEP 658 元数据都由它自己提供，实测稳定）
 #   TORCH_CACHE_PORT          PyTorch CPU 轮子索引缓存端口（默认 55013，proxpi；http://<bind>:<port>/index/，KAILO_TORCH_INDEX）。
 #                             数据在 4T：$DEP_CACHE_DATA/torch，上限 TORCH_CACHE_BYTES（默认 30 GiB）
-#   TORCH_UPSTREAM            PyTorch 索引上游（默认 https://download.pytorch.org/whl/cpu/）
+#   TORCH_UPSTREAM            PyTorch 索引上游（默认 https://mirror.nju.edu.cn/pytorch/whl/cpu/：2026-12-05 节点到 download.pytorch.org
+#                             的 TLS 频繁 EOF，proxpi 回源索引失败，pip 读超时，B12 release 的 call-transcriber 构建因此失败；
+#                             南大镜像的简单索引与官方逐条一致（同样 1255 个链接、同样的 sha256），文件由它自己提供，实测约 26 MB/s；
+#                             阿里云 pytorch-wheels 不是简单索引（torch/ 返回 404），不能作上游）
 #   HF_CACHE_PORT             Hugging Face 缓存端口（默认 55012，nginx；HF_ENDPOINT http://<bind>:<port>，KAILO_HF_MIRROR）。
 #                             数据在 4T：$DEP_CACHE_DATA/hf（文件 100g、API 1g 上限，nginx 按最久未用淘汰）
 #   HF_UPSTREAM               Hub 上游（默认 https://hf-mirror.com；其跳转，包括到 huggingface.co 与 CDN，由缓存自己跟随）
@@ -65,7 +68,7 @@ PYPI_CACHE_PORT=${PYPI_CACHE_PORT:-55011}
 PYPI_UPSTREAM=${PYPI_UPSTREAM:-https://mirrors.aliyun.com/pypi/simple/}
 PYPI_CACHE_BYTES=${PYPI_CACHE_BYTES:-64424509440}
 TORCH_CACHE_PORT=${TORCH_CACHE_PORT:-55013}
-TORCH_UPSTREAM=${TORCH_UPSTREAM:-https://download.pytorch.org/whl/cpu/}
+TORCH_UPSTREAM=${TORCH_UPSTREAM:-https://mirror.nju.edu.cn/pytorch/whl/cpu/}
 TORCH_CACHE_BYTES=${TORCH_CACHE_BYTES:-32212254720}
 HF_CACHE_PORT=${HF_CACHE_PORT:-55012}
 HF_UPSTREAM=${HF_UPSTREAM:-https://hf-mirror.com}
