@@ -106,6 +106,9 @@ ACCEPT = ", ".join([
 FROM = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", re.I | re.M)
 # 基础镜像也常写成 ARG 缺省值（ARG RUST_IMAGE=rust:1.94.0@sha256:...，FROM ${RUST_IMAGE}）
 ARG = re.compile(r"^\s*ARG\s+\w+=(\S+@sha256:[0-9a-f]{64})\s*$", re.I | re.M)
+# 部署直接运行的第三方镜像：compose 文件里 digest 固定的引用（image: 行，或 YAML 锚点 x-...: &a repo:tag@sha256:...）。
+# 部署时 Kailo dockerd 经 docker.io 拉取缓存取它们；未预热的新镜像（B12 的 LiveKit、ntfy、观测栈）会在部署中途按上游速度拉取。
+PINNED = re.compile(r"""(?<![\w./-])((?:[\w.-]+(?::\d+)?/)?[\w./-]+(?::[\w.-]+)?@sha256:[0-9a-f]{64})""")
 
 def mirror_repo(ref):
     """digest 固定的引用 -> (registry, repo, digest)；无对应缓存的 registry 或未固定返回 None。"""
@@ -130,6 +133,13 @@ for target in targets:
         for root, dirs, files in os.walk(target):
             dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "target", "dist")]
             for f in files:
+                if f == "compose.yaml" or f.endswith((".compose.yaml", ".compose.yml")):
+                    try:
+                        text = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
+                    except OSError:
+                        continue
+                    refs.update(m.group(1) for m in PINNED.finditer(text))
+                    continue
                 if f == "Dockerfile" or f.startswith("Dockerfile.") or f.endswith(".Dockerfile"):
                     try:
                         text = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
