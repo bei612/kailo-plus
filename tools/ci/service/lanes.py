@@ -343,7 +343,10 @@ def store(cfg, health, rearms, metrics_dir=None):
     text = prometheus(health, rearms)
     atomic_write(os.path.join(base, "kailo_ci_lanes.prom"), text)
     metrics_dir = metrics_dir or (cfg.get("lane_health") or {}).get("metrics_dir", METRICS_DIR)
-    if metrics_dir and os.path.isdir(os.path.dirname(metrics_dir)):
+    # The textfile directory is the deployment's: up.sh creates it (as the deployment's user) when observability is
+    # on. Only write into it when it exists; creating it here (this service runs as root) left a root-owned directory
+    # that the next up.sh could not chmod, and B12's deploy stopped at its preflight (2026-12-05).
+    if metrics_dir and os.path.isdir(metrics_dir):
         try:
             atomic_write(os.path.join(metrics_dir, "kailo_ci_lanes.prom"), text)
         except OSError as error:
