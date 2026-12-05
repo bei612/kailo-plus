@@ -200,8 +200,16 @@ if $rehearse; then
   log "  queued messages now: $(queue_depth)"; log "  would stop: $apps"
 else
   $up compose stop edge
-  for i in $(seq 60); do left=$(queue_depth); [ "$left" = 0 ] && break; log "  $left message(s) left"; sleep 5; done
-  [ "$left" = 0 ] || { log "queues did not drain in 5 minutes"; exit 1; }
+  # Draining needs the consumers: when an earlier window that failed later already stopped the application services
+  # (2026-12-05: a pull failed in step 4, the retry then waited 5 minutes on one message nobody could consume and the
+  # deployment stayed down), nothing can drain; the messages stay queued for the release this window starts.
+  running=$($up compose ps --status running --services 2>/dev/null | grep -vxE "$infra" | tr '\n' ' ' || true)
+  if [ -z "${running// /}" ]; then
+    log "  the application services are already stopped (an earlier window); queued messages kept for $c: $(queue_depth)"
+  else
+    for i in $(seq 60); do left=$(queue_depth); [ "$left" = 0 ] && break; log "  $left message(s) left"; sleep 5; done
+    [ "$left" = 0 ] || { log "queues did not drain in 5 minutes"; exit 1; }
+  fi
   $up compose stop $apps
 fi
 took
