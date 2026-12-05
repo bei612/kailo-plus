@@ -330,7 +330,9 @@ class WorkerRetry(unittest.TestCase):
 
     def setUp(self):
         self.root = tempfile.mkdtemp(dir=BASE)
-        self.cfg, path = scratch_config(self.root)
+        # A token admission figure: the retry waits for the job's admission to hold again, and the node's real
+        # headroom (a busy CI node) must not decide whether this test's retry happens.
+        self.cfg, path = scratch_config(self.root, **{"check-step": "1m"})
         os.environ["KAILO_CI_CONFIG"] = path
         os.environ["KAILO_CI_LANE"] = "lane"
         import worker  # noqa: E402 (reads the lane at import)
