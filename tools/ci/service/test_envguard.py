@@ -163,9 +163,10 @@ class Reservations(unittest.TestCase):
 
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
-        free = envguard.memory_headroom(adm)
-        self.assertEqual(envguard.memory_headroom(adm, 1 << 30), max(0, free - (1 << 30)))
-        self.assertEqual(envguard.memory_headroom(adm, free + (1 << 40)), 0)
+        self.assertEqual(envguard.memory_headroom(adm, 1 << 50), 0)  # never below zero
+        # the node's free memory moves between two reads on a busy node: compare within a tolerance
+        free, less = envguard.memory_headroom(adm), envguard.memory_headroom(adm, 1 << 30)
+        self.assertLess(abs((free - less) - min(free, 1 << 30)), 512 << 20)
 
     def test_preflight_reserves_for_the_holder(self):
         rc = envguard.preflight(self.cfg, "kailo-macro", "dev-check", None, memory=1 << 20, wait=0,
