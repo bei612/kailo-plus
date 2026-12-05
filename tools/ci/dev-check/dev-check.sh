@@ -352,10 +352,12 @@ fi
 # each container's own hard limit (dev_check.memory) still caps a runaway run. Before 2026-11-29 the reserve was the
 # full limit, which on a 64G node let only one slot compile at a time.
 expect=$(python3 -I -c 'import sys; t=sys.argv[1].strip().lower().rstrip("ib").rstrip("b"); print(int(float(t[:-1])*{"k":1<<10,"m":1<<20,"g":1<<30,"t":1<<40}[t[-1]]) if t[-1] in "kmgt" else int(t))' "$admission_memory")
-need=$expect
-if [ "$slots" -gt 1 ]; then
-  exec 5>>"$root/admit.lock"
-  flock -w "$max_wait" 5 || { say "gave up after ${max_wait}s waiting for admission"; exit 75; }
+# The reserve is measured again on every round of the wait: a figure taken once went stale when the other slots ended,
+# and the run kept waiting for room they no longer needed while it held the admission lock (2026-12-05: 40.9G asked
+# with nothing else running; every other slot queued behind it for two hours).
+admission_need() {  # sets need (and reserve) from the slots running now
+  need=$expect; reserve=0
+  [ "$slots" -gt 1 ] || return 0
   others=()
   for ((i = 0; i < slots; i++)); do
     [ "$i" -ne "$slot" ] || continue
@@ -381,11 +383,24 @@ expect = size(sys.argv[1])
 reserve = sum(max(0, min(expect, size(limit)) - size(used)) for used, _, limit in (line.partition("/") for line in sys.stdin))
 print(expect + reserve, reserve)' "$admission_memory") || true
     [ -n "${reserve:-}" ] || { need=$expect; reserve=0; }   # a container being recreated: no figure, own peak only
-    say "admission: ${#others[@]} other slot(s) running; reserving $((reserve >> 20))MiB more they may still take"
+    if [ "$reserve" != "${last_reserve:-}" ]; then
+      say "admission: ${#others[@]} other slot(s) running; reserving $((reserve >> 20))MiB more they may still take"
+      last_reserve=$reserve
+    fi
   fi
-fi
-python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check --memory "$need" \
-  --wait "$max_wait" || exit $?
+}
+[ "$slots" -le 1 ] || { exec 5>>"$root/admit.lock"; flock -w "$max_wait" 5 || { say "gave up after ${max_wait}s waiting for admission"; exit 75; }; }
+admission_waited=0
+while :; do
+  admission_need
+  rc=0
+  python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check --memory "$need" \
+    --wait 60 || rc=$?
+  [ "$rc" -eq 75 ] || break
+  admission_waited=$((admission_waited + 60))
+  [ "$admission_waited" -lt "$max_wait" ] || break
+done
+[ "$rc" -eq 0 ] || exit "$rc"
 # Admitted: other slots now reserve for this run (see above) until it ends.
 admitted="$(slot_dir "$slot")/admitted"
 : >"$admitted"
