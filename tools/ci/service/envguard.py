@@ -489,6 +489,27 @@ def warnings(cfg, repo, step=None):
         peak = measured_peak(env.get("CHECK_PEAKS_LOG"), "pg_shmem_peak", step=name)
         if peak and peak <= tmpfs < peak * 1.3:
             out.append(f"CHECK_POSTGRES_TMPFS {human(tmpfs)} has < 30 % headroom over the measured peak {human(peak)}")
+    # The test phase has to fit beside the live deployment: what the Kailo slice can give a check while the deployment
+    # runs (its limit less the deployment's anon+shmem now) against the test phase's figure. Short, the test phase
+    # waits until the deployment shrinks, which it does not; tight, it runs alone. A deployment growing (B12's
+    # observability, calls, STT) shows up here before a full stalls.
+    live = admission(cfg, repo).get("live_cgroup", "/sys/fs/cgroup/kailo.slice/kailo-prod.slice")
+    slice_limit = cgroup_limit(dict(cgroup=[c for c in (adm.get("cgroup") or []) if "kailo-ci" not in c]))
+    try:
+        with open(os.path.join(live, "memory.stat")) as source:
+            stat = dict(line.split() for line in source if line.strip())
+        live_use = int(stat.get("anon", 0)) + int(stat.get("shmem", 0))
+    except (OSError, ValueError):
+        live_use = None
+    test = test_phase_memory(cfg, repo)
+    if slice_limit and live_use is not None:
+        room = slice_limit - live_use
+        if room < test:
+            out.append(f"the test phase needs {human(test)} but the Kailo slice leaves {human(room)} beside the "
+                       f"deployment ({human(live_use)}): fulls and verifies would wait for it")
+        elif room < test * 1.15:
+            out.append(f"the test phase ({human(test)}) fits beside the deployment ({human(live_use)}) with only "
+                       f"{human(room - test)} to spare")
     return out
 
 
