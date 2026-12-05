@@ -294,6 +294,7 @@ def holder_postgres(pid):
 def mark_waiting(cfg, pid, need=0, what=None):
     """Flag `pid`'s reservation as waiting (its holder waits in a preflight): it does not count until rewritten. A
     holder with no reservation yet gets a waiting one, so the queue sees who waits for what (dev-checks yield to it)."""
+    os.makedirs(reservations_dir(cfg), exist_ok=True)
     path = os.path.join(reservations_dir(cfg), f"{int(pid)}.json")
     try:
         with open(path, encoding="utf-8") as source:
