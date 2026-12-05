@@ -211,6 +211,23 @@ class Reservations(unittest.TestCase):
         envguard.reserve(self.cfg, os.getpid(), 30 << 30)  # admitted: rewritten, counts again
         self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 30 << 30)
 
+    def test_dev_checks_yield_to_a_waiting_ci_job(self):
+        import subprocess
+        ci = subprocess.Popen(["sleep", "30"])
+        try:
+            envguard.mark_waiting(self.cfg, ci.pid, 30 << 30, "check-step:release")  # no reservation before
+            self.assertEqual([r["pid"] for r in envguard.ci_waiting(self.cfg)], [ci.pid])
+            self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 0)  # waiting: counts nothing
+            rc = envguard.preflight(self.cfg, "kailo-macro", "dev-check", None, memory=1 << 20, wait=0,
+                                    say=lambda _: None, holder=os.getpid(), containers=["kailo-dev-check"])
+            self.assertEqual(rc, envguard.EX_TEMPFAIL)  # room enough, but the release goes first
+            rc = envguard.preflight(self.cfg, "kailo-macro", "check-step", "lint", memory=1 << 20, wait=0,
+                                    say=lambda _: None, holder=os.getpid())
+            self.assertEqual(rc, envguard.EX_OK)  # another CI job is not held back by it
+        finally:
+            ci.kill()
+            ci.wait()
+
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
         self.assertEqual(envguard.memory_headroom(adm, 1 << 50), 0)  # never below zero

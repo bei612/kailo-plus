@@ -291,19 +291,28 @@ def holder_postgres(pid):
     return host or None
 
 
-def mark_waiting(cfg, pid):
-    """Flag `pid`'s reservation as waiting (its holder waits in a preflight): it does not count until rewritten."""
+def mark_waiting(cfg, pid, need=0, what=None):
+    """Flag `pid`'s reservation as waiting (its holder waits in a preflight): it does not count until rewritten. A
+    holder with no reservation yet gets a waiting one, so the queue sees who waits for what (dev-checks yield to it)."""
     path = os.path.join(reservations_dir(cfg), f"{int(pid)}.json")
     try:
         with open(path, encoding="utf-8") as source:
             item = json.load(source)
     except (OSError, ValueError):
-        return
+        item = dict(pid=int(pid), expected=int(need), containers=[], what=what, postgres=None, at=time.time())
     if not item.get("waiting"):
         item["waiting"] = True
         with open(f"{path}.tmp", "w", encoding="utf-8") as sink:
             json.dump(item, sink)
         os.replace(f"{path}.tmp", path)
+
+
+def ci_waiting(cfg, holder=None):
+    """CI jobs (not dev-checks) waiting in a preflight for memory: a dev-check does not take room one of them waits
+    for (the mainline's checks and releases go first, as exclusive requests do on the heavy lock). 2026-12-05: a
+    dev-check took the room a B12 release had waited an hour for."""
+    return [r for r in reservations(cfg) if r.get("waiting") and not str(r.get("what") or "").startswith("dev-check")
+            and int(r.get("pid", -1)) != int(holder or -1)]
 
 
 def reserve(cfg, pid, expected, containers=None, what=None):
@@ -680,9 +689,14 @@ def _preflight(cfg, repo, stage, step, memory, wait, say, holder, lock):
     while True:
         fcntl.flock(lock, fcntl.LOCK_EX)
         short, _ = shortages(cfg, repo, stage, step, memory, holder=holder)
+        if stage == "dev-check" and not short:
+            queued = ci_waiting(cfg, holder)
+            if queued:
+                short = [("memory", f"a CI job waits for memory first ({queued[0].get('what')})")]
         if not short:
             return EX_OK
-        mark_waiting(cfg, holder)
+        need = memory if memory is not None else step_memory(admission(cfg, repo), stage, step)
+        mark_waiting(cfg, holder, need, f"{stage}:{step or ''}")
         fcntl.flock(lock, fcntl.LOCK_UN)
         if not swept:
             sweep(cfg, say=say)
