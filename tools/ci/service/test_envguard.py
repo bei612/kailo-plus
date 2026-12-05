@@ -228,6 +228,13 @@ class Reservations(unittest.TestCase):
             ci.kill()
             ci.wait()
 
+    def test_drop_removes_a_waiting_record(self):
+        envguard.mark_waiting(self.cfg, os.getpid(), 18 << 30, "check-step:release")
+        self.assertEqual(len(envguard.ci_waiting(self.cfg)), 1)
+        envguard.drop(self.cfg, os.getpid())
+        envguard.drop(self.cfg, os.getpid())  # idempotent
+        self.assertEqual(envguard.ci_waiting(self.cfg), [])
+
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
         self.assertEqual(envguard.memory_headroom(adm, 1 << 50), 0)  # never below zero

@@ -337,7 +337,13 @@ class Worker:
         if not short:
             if self.waiting_since:
                 self.waiting_since = None
+            envguard.drop(self.cfg, os.getpid())  # its waiting record; check.sh's preflight reserves from here
             return True
+        # Queued for room: dev-checks see a CI job waiting and yield (envguard.ci_waiting), as they do to check.sh's
+        # own preflights. Without this record a lane short of room kept retrying while new dev-checks were admitted
+        # (2026-12-05: B12's verify and release queued 30+ minutes behind three).
+        need = envguard.step_memory(envguard.admission(self.cfg, name), stage, step if stage == "check-step" else None)
+        envguard.mark_waiting(self.cfg, os.getpid(), need, f"{stage}:{step or ''}")
         if not self.waiting_since:
             self.waiting_since = now()
             envguard.sweep(self.cfg, say=lambda text: print(text, file=sys.stderr, flush=True))

@@ -308,6 +308,14 @@ def mark_waiting(cfg, pid, need=0, what=None):
         os.replace(f"{path}.tmp", path)
 
 
+def drop(cfg, pid):
+    """Remove `pid`'s reservation or waiting record (a worker that admitted its job: check.sh reserves from here)."""
+    try:
+        os.remove(os.path.join(reservations_dir(cfg), f"{int(pid)}.json"))
+    except FileNotFoundError:
+        pass
+
+
 def ci_waiting(cfg, holder=None):
     """CI jobs (not dev-checks) waiting in a preflight for memory: a dev-check does not take room one of them waits
     for (the mainline's checks and releases go first, as exclusive requests do on the heavy lock). 2026-12-05: a
