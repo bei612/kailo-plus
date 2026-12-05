@@ -138,7 +138,10 @@ if ! $rehearse; then
   git -C $repo checkout -q -B deploy "$c"
   # Nothing is stopped yet: a release that cannot build, or whose services would not start on this deployment's
   # configuration, goes no further and leaves the old release's checkout in place.
-  if ! git_mirror_sync || ! $up build || ! $up preflight; then
+  # Every image the release runs is on the daemon before anything stops: its own (build) and the third-party ones
+  # (pull); step 4 then fetches nothing. A pull that failed after the services were stopped left the deployment down
+  # (2026-12-05). A commit whose up.sh predates `pull` skips it (its images are pulled by `up` as before).
+  if ! git_mirror_sync || ! $up build || ! $up preflight || ! { ! grep -q '^  pull)$' $repo/kailo/deploy/up.sh || $up pull; }; then
     git -C $repo checkout -q -B deploy "$prev"
     # The images built for $c stay in the release registry; the daemon keeps only the deployed releases' images.
     $up prune-images || log "  prune-images failed (above); the images built for $c stay on the daemon"
