@@ -161,6 +161,30 @@ class Reservations(unittest.TestCase):
         self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 20 << 30)
         self.assertEqual([r["pid"] for r in envguard.reservations(self.cfg)], [os.getpid()])
 
+    def test_check_reservation_counts_its_postgres(self):
+        import subprocess
+        env = dict(os.environ, DATABASE_URL="postgres://ci:x@kci-pg-0123456789ab:5432/macro")
+        holder = subprocess.Popen(["sleep", "30"], env=env)
+        try:
+            envguard.reserve(self.cfg, holder.pid, 30 << 30)
+            usage = {f"kci-macro-test-{holder.pid}-7": 18 << 30, "kci-pg-0123456789ab": 8 << 30, "kci-pg-other": 9 << 30}
+            self.assertEqual(envguard.reserved_unused(self.cfg, usage=usage), 4 << 30)
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_test_phase_follows_measured_peaks(self):
+        import time
+        log = os.path.join(self.root, "peaks.jsonl")
+        self.cfg["repositories"]["kailo-macro"]["environment"]["CHECK_PEAKS_LOG"] = log
+        self.cfg["admission"]["test_phase_memory"] = "20g"
+        self.assertEqual(envguard.test_phase_memory(self.cfg, "kailo-macro"), 20 << 30)  # no log: the figure
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(log, "w") as sink:
+            sink.write(json.dumps(dict(at=now, step="full", part="test:all", mem_anon_peak=27 << 30,
+                                       pg_shmem_peak=5 << 30)) + "\n")
+        self.assertEqual(envguard.test_phase_memory(self.cfg, "kailo-macro"), 32 << 30)
+
     def test_headroom_less_reserved(self):
         adm = envguard.admission(self.cfg)
         self.assertEqual(envguard.memory_headroom(adm, 1 << 50), 0)  # never below zero

@@ -222,7 +222,7 @@ def reserved_unused(cfg, exclude_pid=None, usage=None):
     usage = container_memory() if usage is None else usage
     total = 0
     for item in items:
-        names = item.get("containers") or [n for n in usage if f"-{item['pid']}-" in n]
+        names = item.get("containers") or [n for n in usage if f"-{item['pid']}-" in n or n == item.get("postgres")]
         total += max(0, int(item.get("expected", 0)) - sum(usage.get(n, 0) for n in names))
     return total
 
@@ -248,13 +248,26 @@ def default_holder():
     return pid
 
 
+def holder_postgres(pid):
+    """The holder's temporary PostgreSQL container: check.sh's is DATABASE_URL's host (its pg_container), measured
+    apart from the kci-macro-<step>-<pid>-... ones (pg_shmem_peak); None without one."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as source:
+            env = dict(item.split(b"=", 1) for item in source.read().split(b"\0") if b"=" in item)
+    except (OSError, ValueError):
+        return None
+    url = env.get(b"DATABASE_URL", b"").decode("utf-8", "replace")
+    host = re.split(r"[:/]", url.partition("@")[2])[0] if "@" in url else ""
+    return host or None
+
+
 def reserve(cfg, pid, expected, containers=None, what=None):
     folder = reservations_dir(cfg)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"{int(pid)}.json")
     with open(f"{path}.tmp", "w", encoding="utf-8") as sink:
         json.dump(dict(pid=int(pid), expected=int(expected), containers=list(containers or []), what=what,
-                       at=time.time()), sink)
+                       postgres=None if containers else holder_postgres(pid), at=time.time()), sink)
     os.replace(f"{path}.tmp", path)
 
 
@@ -330,6 +343,15 @@ def step_memory(adm, stage, step):
     return size(adm.get(stage), 18 * GIB if stage in ("check", "check-step", "build", "gen") else 4 * GIB)
 
 
+def test_phase_memory(cfg, repo):
+    """What a check's test phase reserves: admission.test_phase_memory, or more when the last 30 days measured more
+    (the check container's anon+shmem peak plus its PostgreSQL's tmpfs peak, CHECK_PEAKS_LOG). A fixed 20g stood
+    while full's test:all reached 27G (2026-12-05), so the reservation fell 7G short of the job it stood for."""
+    log = environment(cfg, repo).get("CHECK_PEAKS_LOG")
+    measured = measured_peak(log, "mem_anon_peak", step="test") + measured_peak(log, "pg_shmem_peak", step="test")
+    return max(size(admission(cfg, repo).get("test_phase_memory"), 20 * GIB), measured)
+
+
 def config_problems(cfg, repo, step, stage="check-step"):
     """Settings that cannot work whatever the node's state: waiting or cleaning would not help (EX_CONFIG). The
     temporary PostgreSQL is checked for the steps (or the gen stage) that start one."""
@@ -353,10 +375,11 @@ def config_problems(cfg, repo, step, stage="check-step"):
             problems.append(f"CHECK_POSTGRES_TMPFS {human(tmpfs)} < measured peak {human(peak)} of {name} "
                             f"(the temporary PostgreSQL would fill up; raise it to >= {human(peak * 1.3)})")
     check_memory = size(env.get("CHECK_MEMORY"))
-    test_phase = size(adm.get("test_phase_memory"))
+    test_phase = test_phase_memory(cfg, repo)
     limit = cgroup_limit(adm)
     if test_phase and limit and test_phase > limit:
-        problems.append(f"test_phase_memory {human(test_phase)} exceeds the CI cgroup limit {human(limit)}")
+        problems.append(f"the test phase's memory {human(test_phase)} (test_phase_memory or its measured peak) "
+                        f"exceeds the CI cgroup limit {human(limit)}")
     if check_memory and limit and check_memory > limit:
         problems.append(f"CHECK_MEMORY {human(check_memory)} exceeds the CI cgroup limit {human(limit)}")
     return problems
@@ -643,7 +666,7 @@ def main():
     if a.cmd == "preflight":
         memory = size(a.memory) if a.memory else None
         if a.phase == "test" and memory is None:
-            memory = size(admission(cfg, a.repo).get("test_phase_memory"))
+            memory = test_phase_memory(cfg, a.repo)
         if a.json:
             short, facts = shortages(cfg, a.repo, a.stage, a.step, memory, holder=a.hold_for)
             print(json.dumps(dict(config=config_problems(cfg, a.repo, a.step, a.stage), short=[t for _, t in short],
