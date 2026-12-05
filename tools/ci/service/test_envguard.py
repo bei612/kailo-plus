@@ -134,6 +134,56 @@ def budget_spec(root, **extra):
     return spec
 
 
+class Reservations(unittest.TestCase):
+    """Admitted jobs reserve what they may still take up to their expected peak (2026-12-05 thrash)."""
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=BASE)
+        self.cfg, _ = scratch_config(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_unused_part_of_live_reservations_counts(self):
+        import subprocess
+        holder = subprocess.Popen(["sleep", "30"])
+        try:
+            envguard.reserve(self.cfg, holder.pid, 12 << 30, ["kailo-dev-check-1"])
+            envguard.reserve(self.cfg, os.getpid(), 20 << 30)  # check.sh: kci-macro-<step>-<pid>-... containers
+            usage = {"kailo-dev-check-1": 5 << 30, f"kci-macro-test-{os.getpid()}-1-run": 21 << 30, "other": 9 << 30}
+            # 12G expected, 5G used: 7G still to come; the check is past its 20G: nothing more
+            self.assertEqual(envguard.reserved_unused(self.cfg, usage=usage), 7 << 30)
+            # an earlier phase of the asking job does not count against it
+            self.assertEqual(envguard.reserved_unused(self.cfg, exclude_pid=holder.pid, usage=usage), 0)
+        finally:
+            holder.kill()
+            holder.wait()
+        # a holder that has gone frees its reservation (and its file)
+        self.assertEqual(envguard.reserved_unused(self.cfg, usage={}), 20 << 30)
+        self.assertEqual([r["pid"] for r in envguard.reservations(self.cfg)], [os.getpid()])
+
+    def test_headroom_less_reserved(self):
+        adm = envguard.admission(self.cfg)
+        free = envguard.memory_headroom(adm)
+        self.assertEqual(envguard.memory_headroom(adm, 1 << 30), max(0, free - (1 << 30)))
+        self.assertEqual(envguard.memory_headroom(adm, free + (1 << 40)), 0)
+
+    def test_preflight_reserves_for_the_holder(self):
+        rc = envguard.preflight(self.cfg, "kailo-macro", "dev-check", None, memory=1 << 20, wait=0,
+                                say=lambda _: None, holder=os.getpid(), containers=["kailo-dev-check"])
+        self.assertEqual(rc, envguard.EX_OK)
+        (item,) = envguard.reservations(self.cfg)
+        self.assertEqual((item["pid"], item["expected"], item["containers"]), (os.getpid(), 1 << 20, ["kailo-dev-check"]))
+
+    def test_default_holder_is_the_scripts_main_process(self):
+        import subprocess
+        script = os.path.join(self.root, "check.sh")
+        with open(script, "w") as sink:  # the test-phase preflight runs in a subshell of check.sh
+            sink.write("echo main=$$\n( python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import envguard; "
+                       "print(\"holder=%d\" % envguard.default_holder())' " + HERE + " )\n")
+        out = subprocess.run(["bash", script], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out[0].split("=")[1], out[1].split("=")[1])
+
+
 class Budget(unittest.TestCase):
     """NVMe capacity budget (capacity.py) and the envguard floor derived from it."""
 

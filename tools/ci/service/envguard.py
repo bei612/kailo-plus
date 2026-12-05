@@ -28,6 +28,8 @@ Thresholds (config.json `admission`, a repository may override keys in repositor
   cleanup               {request, status, timeout, min_interval}
 """
 import argparse
+import fcntl
+import glob
 import calendar
 import json
 import os
@@ -136,7 +138,9 @@ def cgroup_headroom(path):
         return None
 
 
-def memory_headroom(adm):
+def memory_headroom(adm, reserved=0):
+    """Free memory for a new job: the tightest of MemAvailable and the admission cgroups' headroom, less what the
+    admitted jobs may still take up to their expected peaks (`reserved`, reserved_unused)."""
     with open("/proc/meminfo") as source:
         info = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in source}
     free = info.get("MemAvailable", 0)
@@ -145,7 +149,113 @@ def memory_headroom(adm):
         headroom = cgroup_headroom(group) if isinstance(group, str) else None
         if headroom is not None:
             free = min(free, headroom)
-    return free
+    return max(0, free - reserved)
+
+
+# -- memory reservations ---------------------------------------------------------------------------------------------
+# A job admitted at its expected peak reserves the part of that peak it has not reached yet: a check or dev-check is
+# small when admitted and grows while it compiles, so headroom measured only at that moment let a dev-check in beside a
+# full whose test compile then took 17G, and the Kailo slice thrashed (2026-12-04/05). Every admission (check.sh's
+# preflights, dev-check's) records <reservations>/<pid>.json: the holder (the process that asked: check.sh,
+# dev-check.sh), its expected peak and its containers (by name; check.sh's are the kci-macro-<step>-<pid>-... it
+# starts). A reservation lasts while its holder lives: no release step to forget, a crashed holder frees it.
+def reservations_dir(cfg):
+    return admission(cfg).get("reservations") or os.path.join(cfg["queue"], "reservations")
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError):
+        return isinstance(pid, int) or str(pid).isdigit()
+
+
+def container_memory():
+    """{container name: anon + shmem bytes} of the running Kailo containers (their cgroups under kailo.slice)."""
+    try:
+        r = docker("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}")
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    usage = {}
+    for line in r.stdout.splitlines() if r.returncode == 0 else []:
+        cid, _, name = line.partition(" ")
+        for scope in glob.glob(f"/sys/fs/cgroup/kailo.slice/**/docker-{cid}.scope", recursive=True)[:1]:
+            try:
+                with open(os.path.join(scope, "memory.stat")) as source:
+                    stat = dict(line.split() for line in source if line.strip())
+                usage[name] = int(stat.get("anon", 0)) + int(stat.get("shmem", 0))
+            except (OSError, ValueError):
+                pass
+    return usage
+
+
+def reservations(cfg):
+    """The live reservations; a dead holder's file is removed."""
+    folder, live = reservations_dir(cfg), []
+    for entry in os.listdir(folder) if os.path.isdir(folder) else []:
+        path = os.path.join(folder, entry)
+        if not entry.endswith(".json"):
+            continue
+        try:
+            with open(path, encoding="utf-8") as source:
+                item = json.load(source)
+        except (OSError, ValueError):
+            continue
+        if pid_alive(item.get("pid")):
+            live.append(item)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return live
+
+
+def reserved_unused(cfg, exclude_pid=None, usage=None):
+    """What the live reservations (but `exclude_pid`'s own) may still take: expected peak less current use, >= 0."""
+    items = [r for r in reservations(cfg) if exclude_pid is None or int(r.get("pid", -1)) != int(exclude_pid)]
+    if not items:
+        return 0
+    usage = container_memory() if usage is None else usage
+    total = 0
+    for item in items:
+        names = item.get("containers") or [n for n in usage if f"-{item['pid']}-" in n]
+        total += max(0, int(item.get("expected", 0)) - sum(usage.get(n, 0) for n in names))
+    return total
+
+
+def default_holder():
+    """The calling script's main process: the parent, or above it while the parent is a subshell of the same script
+    (same command line), since check.sh names its containers by its own $$ (kci-macro-<step>-<$$>-...)."""
+    def parent_and_cmdline(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as source:
+                ppid = int(source.read().rsplit(")", 1)[1].split()[1])
+            with open(f"/proc/{pid}/cmdline", "rb") as source:
+                return ppid, source.read()
+        except (OSError, ValueError, IndexError):
+            return None, None
+    pid = os.getppid()
+    up, cmdline = parent_and_cmdline(pid)
+    while up and up > 1:
+        above, above_cmdline = parent_and_cmdline(up)
+        if above_cmdline is None or above_cmdline != cmdline:
+            break
+        pid, up = up, above
+    return pid
+
+
+def reserve(cfg, pid, expected, containers=None, what=None):
+    folder = reservations_dir(cfg)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{int(pid)}.json")
+    with open(f"{path}.tmp", "w", encoding="utf-8") as sink:
+        json.dump(dict(pid=int(pid), expected=int(expected), containers=list(containers or []), what=what,
+                       at=time.time()), sink)
+    os.replace(f"{path}.tmp", path)
 
 
 def oom_kills(groups=("/sys/fs/cgroup/kailo.slice",)):
@@ -266,22 +376,25 @@ def cgroup_limit(adm):
     return min(limits) if limits else None
 
 
-def shortages(cfg, repo, stage, step, memory=None, scratch=None):
-    """[(kind, text)] where the node is short right now; kind 'disk' is what the cleanup can fix."""
+def shortages(cfg, repo, stage, step, memory=None, scratch=None, holder=None):
+    """[(kind, text)] where the node is short right now; kind 'disk' is what the cleanup can fix. `holder`: the asking
+    process, whose own reservation (an earlier phase of the same job) does not count against it."""
     adm = admission(cfg, repo)
     scratch = scratch or environment(cfg, repo).get("TMPDIR", "/var/lib/kailo-ci/tmp")
     out = []
     need = memory if memory is not None else step_memory(adm, stage, step)
-    free = memory_headroom(adm)
+    reserved = reserved_unused(cfg, exclude_pid=holder)
+    free = memory_headroom(adm, reserved)
     if free < need:
-        out.append(("memory", f"memory headroom {human(free)} < {human(need)}"))
+        out.append(("memory", f"memory headroom {human(free)} < {human(need)}"
+                              + (f" ({human(reserved)} reserved by running jobs)" if reserved else "")))
     budget = nvme_budget(cfg)
     floors = disk_floors(cfg, repo, scratch, budget)
     for name, path, floor, avail in floors:
         if avail < floor:
             why = f" = {capacity.floor_text(budget)}" if name == "nvme" and budget is not None else ""
             out.append(("disk", f"{name} ({path}) free {human(avail)} < {human(floor)}{why}"))
-    facts = dict(memory_required=need, memory_available=free,
+    facts = dict(memory_required=need, memory_available=free, memory_reserved=reserved,
                  disks={n: dict(path=p, required=f, available=a) for n, p, f, a in floors})
     if budget is not None:
         facts["nvme_budget"] = {k: budget[k] for k in ("live_reserve", "ci_headroom", "job_allowance", "slack",
@@ -451,7 +564,22 @@ def read_tail(path, since=0, limit=4 << 20):
 
 
 # -- preflight with waiting (check.sh, dev-check) --------------------------------------------------------------------
-def preflight(cfg, repo, stage, step, memory=None, wait=0, say=print):
+def preflight(cfg, repo, stage, step, memory=None, wait=0, say=print, holder=None, containers=None):
+    """Wait for room, then reserve the job's expected peak for `holder` (default: the calling process) under the
+    reservations lock, so two admissions at once cannot both count the same headroom."""
+    holder = holder or default_holder()
+    os.makedirs(reservations_dir(cfg), exist_ok=True)
+    with open(os.path.join(reservations_dir(cfg), ".lock"), "a") as lock:
+        rc = _preflight(cfg, repo, stage, step, memory, wait, say, holder, lock)
+        if rc == EX_OK:
+            need = memory if memory is not None else step_memory(admission(cfg, repo), stage, step)
+            reserve(cfg, holder, need, containers, what=f"{stage}:{step or ''}")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        return rc
+
+
+def _preflight(cfg, repo, stage, step, memory, wait, say, holder, lock):
+    """Returns with the reservations lock held when the node has room (EX_OK); waits without it."""
     problems = config_problems(cfg, repo, step, stage)
     if problems:
         for p in problems:
@@ -461,9 +589,11 @@ def preflight(cfg, repo, stage, step, memory=None, wait=0, say=print):
         say(f"envguard: warning: {w}")
     deadline, cleaned, swept, reported = time.time() + wait, False, False, 0
     while True:
-        short, _ = shortages(cfg, repo, stage, step, memory)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        short, _ = shortages(cfg, repo, stage, step, memory, holder=holder)
         if not short:
             return EX_OK
+        fcntl.flock(lock, fcntl.LOCK_UN)
         if not swept:
             sweep(cfg, say=say)
             swept = True
@@ -494,6 +624,11 @@ def main():
     p.add_argument("--phase", choices=["test"], default=None,
                    help="the test phase of a check (admission.test_phase_memory; check.sh asks under the heavy lock)")
     p.add_argument("--wait", type=float, default=0)
+    p.add_argument("--hold-for", type=int, default=None,
+                   help="the process the reservation lasts for (default: the caller, e.g. check.sh, dev-check.sh)")
+    p.add_argument("--containers", default=None,
+                   help="comma-separated containers whose memory counts toward the reservation (default: names "
+                        "containing -<holder pid>-, as check.sh's kci-macro-<step>-<pid>-...)")
     p.add_argument("--json", action="store_true")
     c = sub.add_parser("cleanup")
     c.add_argument("--wait", type=float, default=0)
@@ -510,11 +645,12 @@ def main():
         if a.phase == "test" and memory is None:
             memory = size(admission(cfg, a.repo).get("test_phase_memory"))
         if a.json:
-            short, facts = shortages(cfg, a.repo, a.stage, a.step, memory)
+            short, facts = shortages(cfg, a.repo, a.stage, a.step, memory, holder=a.hold_for)
             print(json.dumps(dict(config=config_problems(cfg, a.repo, a.step, a.stage), short=[t for _, t in short],
                                   warnings=warnings(cfg, a.repo, a.step), **facts), indent=1))
             return EX_OK
-        return preflight(cfg, a.repo, a.stage, a.step, memory, a.wait, say)
+        containers = [c for c in (a.containers or "").split(",") if c]
+        return preflight(cfg, a.repo, a.stage, a.step, memory, a.wait, say, a.hold_for, containers)
     if a.cmd == "cleanup":
         return EX_OK if request_cleanup(cfg, "manual", a.wait, say) or not a.wait else EX_TEMPFAIL
     if a.cmd == "sweep":

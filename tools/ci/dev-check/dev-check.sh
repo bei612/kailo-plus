@@ -39,8 +39,8 @@
 # By default the compile runs under the node's heavy lock (locks.heavy, shared with image builds and the CI test
 # phase), so it never competes with a verify's test phase or an image build; that also serializes the slots' compiles
 # (dev_check.compile_under_heavy_lock=false runs them beside each other and beside the CI). Before it the resource
-# preflight of the CI (envguard.py) admits the run, one slot at a time, counting the memory the other running slots may
-# still take. Settings: config.json `dev_check` (defaults below).
+# preflight of the CI (envguard.py) admits the run against the node's memory less what every admitted job (CI checks,
+# the other slots) may still take, and reserves this run's peak. Settings: config.json `dev_check` (defaults below).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 CONFIG=${KAILO_CI_CONFIG:-/volumes/kailo/ci/config.json}
@@ -347,65 +347,15 @@ if [ "${used:-0}" -gt "$cap_gb" ]; then
   say "target directories use ${used}G > ${cap_gb}G; clearing them (next run is cold)"
   find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 fi
-# Admission one slot at a time (fd 5): a slot that is running counts with what it may still take up to its expected
-# peak (dev_check.admission_memory - current use), so runs admitted together fit the node at their measured peaks;
-# each container's own hard limit (dev_check.memory) still caps a runaway run. Before 2026-11-29 the reserve was the
-# full limit, which on a 64G node let only one slot compile at a time.
+# Admission: the CI's envguard preflight, the one place that counts the node's memory. It waits until the headroom,
+# less what every admitted job (CI checks and the other dev-check slots) may still take up to its expected peak,
+# covers this run's expected peak (dev_check.admission_memory, measured), then reserves that peak for this process
+# ($$) and its containers until the run ends; each container's own hard limit (dev_check.memory) still caps a runaway
+# run. The reservations are envguard's (<queue>/reservations): before 2026-12-05 dev-check measured only the other
+# slots, once, so a full's growing test compile and a stale figure both went uncounted.
 expect=$(python3 -I -c 'import sys; t=sys.argv[1].strip().lower().rstrip("ib").rstrip("b"); print(int(float(t[:-1])*{"k":1<<10,"m":1<<20,"g":1<<30,"t":1<<40}[t[-1]]) if t[-1] in "kmgt" else int(t))' "$admission_memory")
-# The reserve is measured again on every round of the wait: a figure taken once went stale when the other slots ended,
-# and the run kept waiting for room they no longer needed while it held the admission lock (2026-12-05: 40.9G asked
-# with nothing else running; every other slot queued behind it for two hours).
-admission_need() {  # sets need (and reserve) from the slots running now
-  need=$expect; reserve=0
-  [ "$slots" -gt 1 ] || return 0
-  others=()
-  for ((i = 0; i < slots; i++)); do
-    [ "$i" -ne "$slot" ] || continue
-    # admitted (its marker), still busy (its lock held: a crashed run releases it, so a stale marker never counts) and
-    # its container up. A slot that holds its lock but still waits for admission reserves nothing: counting it made
-    # two waiting runs reserve memory for each other and neither was admitted (2026-12-03, 59 minutes idle).
-    if [ -f "$(slot_dir "$i")/admitted" ] && ! flock -n "$(slot_dir "$i")/dev-check.lock" true 2>/dev/null &&
-       [ "$(docker inspect -f '{{.State.Running}}' "$(slot_container "$i")" 2>/dev/null)" = true ]; then
-      others+=("$(slot_container "$i")")
-    fi
-  done
-  # another slot's test part (its throwaway container; at most one on the node)
-  [ "$(docker inspect -f '{{.State.Running}}' "$tsvc-run" 2>/dev/null)" = true ] && others+=("$tsvc-run")
-  if [ ${#others[@]} -gt 0 ]; then
-    read -r need reserve < <(docker stats --no-stream --format '{{.MemUsage}}' "${others[@]}" 2>/dev/null |
-      python3 -I -c '
-import re, sys
-UNITS = dict(b=1, k=1 << 10, kb=1000, kib=1 << 10, m=1 << 20, mb=10**6, mib=1 << 20, g=1 << 30, gb=10**9, gib=1 << 30)
-def size(text):
-    m = re.fullmatch(r"([0-9.]+)\s*([a-z]*)", text.strip().lower())
-    return int(float(m.group(1)) * UNITS.get(m.group(2) or "b", 1)) if m else 0
-expect = size(sys.argv[1])
-reserve = sum(max(0, min(expect, size(limit)) - size(used)) for used, _, limit in (line.partition("/") for line in sys.stdin))
-print(expect + reserve, reserve)' "$admission_memory") || true
-    [ -n "${reserve:-}" ] || { need=$expect; reserve=0; }   # a container being recreated: no figure, own peak only
-    if [ "$reserve" != "${last_reserve:-}" ]; then
-      say "admission: ${#others[@]} other slot(s) running; reserving $((reserve >> 20))MiB more they may still take"
-      last_reserve=$reserve
-    fi
-  fi
-}
-[ "$slots" -le 1 ] || { exec 5>>"$root/admit.lock"; flock -w "$max_wait" 5 || { say "gave up after ${max_wait}s waiting for admission"; exit 75; }; }
-admission_waited=0
-while :; do
-  admission_need
-  rc=0
-  python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check --memory "$need" \
-    --wait 60 || rc=$?
-  [ "$rc" -eq 75 ] || break
-  admission_waited=$((admission_waited + 60))
-  [ "$admission_waited" -lt "$max_wait" ] || break
-done
-[ "$rc" -eq 0 ] || exit "$rc"
-# Admitted: other slots now reserve for this run (see above) until it ends.
-admitted="$(slot_dir "$slot")/admitted"
-: >"$admitted"
-trap 'rm -f "$admitted"' EXIT
-exec 5>&-
+python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check --memory "$expect" \
+  --hold-for $$ --containers "$(slot_container "$slot"),$tsvc-run" --wait "$max_wait" || exit $?
 # dev_check.compile_under_heavy_lock (default true): false lets the compile run beside an image build or a verify's
 # test phase. Admission then rests on the memory preflight above and the container's own cpus/memory limits; the
 # check image build keeps the heavy lock either way.
@@ -665,7 +615,8 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
       if om_needed; then om=true; om_bytes=$(om_need); echo "OpenMeter: started for this selection (openmeter_up)"; fi
     else echo "the branch has no kailo/ci/openmeter.sh: OpenMeter not started (its tests skip)"; fi
     [ $rc -ne 0 ] || python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check \
-      --memory "$((test_need + om_bytes))" --wait "$max_wait" || rc=$?
+      --memory "$((test_need + om_bytes))" --hold-for $$ --containers "$(slot_container "$slot"),$tsvc-run" \
+      --wait "$max_wait" || rc=$?
     if [ $rc -eq 0 ]; then
       testing=true
       mkdir -p "$test_target"
