@@ -600,6 +600,8 @@ class Worker:
             # Other repositories own their steps in check_entry (`<entry> <step> [arg]`); the CI only adds a
             # temporary PostgreSQL for the steps listed in postgres_steps.
             name, _, arg = step.partition(":")
+            if name in self.IMAGE_STEPS:
+                self.warm_bases(job, work)
             net = url = None
             if name in self.rc.get("postgres_steps", []):
                 net, url = self.postgres(job)
@@ -614,6 +616,19 @@ class Worker:
             job.run(["bash", "tools/check.sh", step], cwd=work, env=env, label=f"check {step}")
         else:
             job.run(["bash", "tools/check.sh", step], cwd=work, env=self.check_env(job), label=f"check {step}")
+
+    # Steps that build images (kailo/deploy/up.sh): their pinned base images are fetched through the node's pull-through
+    # cache before the build starts, so a new base (B12: speaches, LiveKit, ntfy, the observability stack) is not pulled
+    # half-way through a release at whatever speed the upstream gives (2026-12-05: a 634 MB ghcr.io layer at ~0.3 MB/s,
+    # then a digest mismatch, failed B12's release). Cached ones cost a manifest lookup each.
+    IMAGE_STEPS = ("release", "full")
+
+    def warm_bases(self, job, work):
+        script = os.path.join(HERE, "registry-mirror.sh")  # install.sh: tools/ci/registry-mirror/setup.sh
+        if os.path.exists(script):
+            job.run(["bash", script, "warm", work], label="warm base images")
+        else:
+            job.say("warm base images: registry-mirror.sh is not installed; base images are pulled during the build")
 
     def stage_check(self, job):
         self.fetch(job)

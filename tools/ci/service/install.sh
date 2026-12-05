@@ -26,6 +26,8 @@ if ! syft version 2>/dev/null | grep -q "Version: *$SYFT_VERSION$"; then
 fi
 install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$HERE"/kci.py "$HERE"/client.py "$HERE"/worker.py "$HERE"/envguard.py \
   "$HERE"/capacity.py "$HERE"/lanes.py $CI/service/
+# The worker warms the base images of image-building steps (release, full) through the pull-through cache first.
+install -o "$USER_NAME" -g "$USER_NAME" -m 0755 "$HERE"/../registry-mirror/setup.sh $CI/service/registry-mirror.sh
 [ -f $CI/config.json ] || install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$HERE"/config.template.json $CI/config.json
 if [ ! -d /var/lib/kailo-ci/repo/.git ]; then
   sudo -u "$USER_NAME" git clone --no-checkout "${KAILO_CI_ORIGIN:-git@github.com:bei612/kailo-plus.git}" /var/lib/kailo-ci/repo \
