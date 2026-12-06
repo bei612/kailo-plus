@@ -175,7 +175,7 @@
           {
             "path": "/var/lib/kailo-ci/sccache/kailo-macro",
             "cap": "60G",
-            "role": "sccache (inside ci-cache.xfs; CHECK_SCCACHE_SIZE 60G)"
+            "role": "sccache (inside ci-cache.xfs; cap 60G, CHECK_SCCACHE_SIZE 57G: sccache counts file bytes, the cap measures disk blocks)"
           },
           {
             "path": "/var/lib/kailo-ci/ci-fs/dev-check",
