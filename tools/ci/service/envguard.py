@@ -334,16 +334,22 @@ def reserve(cfg, pid, expected, containers=None, what=None):
     os.replace(f"{path}.tmp", path)
 
 
-def oom_kills(groups=("/sys/fs/cgroup/kailo.slice",)):
-    """Total oom_kill events of the groups and their descendants (memory.events is hierarchical)."""
-    total = 0
-    for group in groups:
+def oom_kills(groups=("/sys/fs/cgroup/kailo.slice",), exclude=()):
+    """Total oom_kill events of the groups and their descendants (memory.events is hierarchical), less those of the
+    excluded descendants."""
+    def events(group):
         try:
             with open(os.path.join(group, "memory.events")) as source:
-                total += int(dict(line.split() for line in source).get("oom_kill", 0))
+                return int(dict(line.split() for line in source).get("oom_kill", 0))
         except (OSError, ValueError):
-            pass
-    return total
+            return 0
+    return sum(events(g) for g in groups) - sum(events(g) for g in exclude)
+
+
+def check_oom_kills(cfg, repo=None):
+    """oom_kill events that can have hit a check: the Kailo slice less the live deployment's cgroup. A deployed service
+    crash-looping on its own limit (12-06: Tempo replaying its WAL, 1800 kills) says nothing about a check's attempt."""
+    return oom_kills(exclude=(admission(cfg, repo).get("live_cgroup", "/sys/fs/cgroup/kailo.slice/kailo-prod.slice"),))
 
 
 def nvme_budget(cfg):

@@ -375,7 +375,7 @@ class Worker:
         attempt = 0
         try:
             while True:
-                offset, ooms = job.log_size(), envguard.oom_kills()
+                offset, ooms = job.log_size(), envguard.check_oom_kills(self.cfg, job.status.get("repo"))
                 job.tmp_job = os.path.join(job.tmp, "tmp")
                 os.makedirs(job.tmp_job, exist_ok=True)
                 failure = None
@@ -405,7 +405,8 @@ class Worker:
                     return
                 job.say(str(failure))
                 signature = envguard.classify(envguard.read_tail(os.path.join(job.dir, "log.txt"), offset),
-                                              envguard.oom_kills() - ooms, self.env_patterns(policy))
+                                              envguard.check_oom_kills(self.cfg, job.status.get("repo")) - ooms,
+                                              self.env_patterns(policy))
                 if signature and attempt < retries and not job.cancelled():
                     attempt += 1
                     job.say(f"===== 环境失败（{signature}）：清理后自动重试（第 {attempt} 次） =====")

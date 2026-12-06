@@ -52,6 +52,16 @@ class Classify(unittest.TestCase):
                           ("envguard: still short: memory headroom 3.0G < 24.0G", "no-room")]:
             self.assertTrue((envguard.classify(text) or "").startswith(sig), text)
 
+    def test_live_ooms_do_not_count(self):
+        with tempfile.TemporaryDirectory() as root:
+            live = os.path.join(root, "kailo-prod.slice")
+            os.makedirs(live)
+            for path, n in ((root, 1850), (live, 1847)):
+                with open(os.path.join(path, "memory.events"), "w") as sink:
+                    sink.write(f"oom 9\noom_kill {n}\n")
+            self.assertEqual(envguard.oom_kills((root,), exclude=(live,)), 3)
+            self.assertEqual(envguard.oom_kills((root,)), 1850)
+
     def test_kill_needs_oom_event(self):
         text = "process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)"
         self.assertIsNone(envguard.classify(text, oom_delta=0))
