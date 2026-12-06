@@ -155,6 +155,7 @@
       ],
       "environment": {
         "CHECK_CARGO_MIRROR": "",
+        "CHECK_UV_LOCK_INDEX": "http://10.239.0.1:55011/index/",
     "CHECK_POSTGRES_IMAGE": "pgvector/pgvector:pg18",
         "CHECK_POSTGRES_DATA": "/var/lib/postgresql",
         "CHECK_POSTGRES_CPUS": "4",
