@@ -65,7 +65,7 @@ done
 
 # Settings (config.json): the kailo-macro repository's mirror, caches and images, and dev_check overrides.
 eval "$(python3 -I - "$CONFIG" <<'PY'
-import json, shlex, sys
+import json, os, shlex, sys
 cfg = json.load(open(sys.argv[1]))
 repo = cfg["repositories"]["kailo-macro"]
 env = {**{k: str(v) for k, v in (cfg.get("environment") or {}).items()},
@@ -104,6 +104,24 @@ def size(v):
 # The test part's admission: its container, the PostgreSQL tmpfs it may fill, redis + OpenBao + SpiceDB (2 GiB); an
 # OpenMeter the selection needs adds its containers' limits (om_need, at the test part).
 out["test_need"] = str(size(out["test_memory"]) + size(out["pg_tmpfs"]) + (2 << 30))
+# What the test part is admitted for: its measured peak (anon + shmem of its containers and the shared PostgreSQL,
+# test-peaks.log, written by every test part) x 1.3, at least dev_check.test_admission_floor; never more than the sum of
+# the limits above. 12-06: admitting for the limits (27 GiB, mostly page cache the kernel reclaims) kept a test part
+# waiting two hours beside a verify while its real peak was a few GiB.
+import calendar, json, time
+peak, since = 0, time.time() - 30 * 86400
+try:
+    for line in open(os.path.join(dc.get("root", "/var/lib/kailo-ci/ci-fs/dev-check"), "test-peaks.log"), encoding="utf-8"):
+        try:
+            row = json.loads(line)
+            if calendar.timegm(time.strptime(row["at"], "%Y-%m-%dT%H:%M:%SZ")) >= since:
+                peak = max(peak, int(row["anon_shmem"]))
+        except (ValueError, KeyError):
+            continue
+except OSError:
+    pass
+floor = size(dc.get("test_admission_floor", "8g"))
+out["test_admit"] = str(min(int(out["test_need"]), max(floor, int(peak * 1.3))))
 for k, v in out.items():
     print(f"{k}={shlex.quote(str(v))}")
 PY
@@ -164,6 +182,39 @@ lock_wait() {  # lock_wait on|off: see hold
   local off=; [ "$1" = off ] && off=--off
   python3 -I "$here/envguard.py" --config "$CONFIG" lockwait --hold-for $$ $off >/dev/null 2>&1 || true
 }
+# -- the test part's memory peak (anon + shmem: what admission must cover; page cache is reclaimable) -----------------
+# Every 10 s: the test part's containers ($tsvc-*) and the shared PostgreSQL (its tmpfs is shmem). One JSON line per
+# test part goes to <root>/test-peaks.log, which sets the next test parts' admission figure (test_admit).
+cgroup_anon_shmem() {  # cgroup_anon_shmem <container>...: the sum for the running ones
+  local c id f total=0 a sh
+  for c in "$@"; do
+    id=$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null) || continue
+    f=$(find /sys/fs/cgroup -maxdepth 4 -type d -name "docker-$id.scope" 2>/dev/null | head -1)
+    [ -n "$f" ] || continue
+    a=$(awk '$1 == "anon" { print $2 }' "$f/memory.stat"); sh=$(awk '$1 == "shmem" { print $2 }' "$f/memory.stat")
+    total=$((total + ${a:-0} + ${sh:-0}))
+  done
+  echo "$total"
+}
+peaks_start() {
+  peaks_file=$sdir/test-peak; echo 0 > "$peaks_file"
+  ( local peak=0 now
+    while sleep 10; do
+      # shellcheck disable=SC2046
+      now=$(cgroup_anon_shmem $(docker ps --format '{{.Names}}' | grep "^$tsvc-") "$pg")
+      [ "$now" -le "$peak" ] || { peak=$now; echo "$peak" > "$peaks_file"; }
+    done ) &
+  peaks_pid=$!
+}
+peaks_stop() {  # peaks_stop <rc>
+  [ -n "${peaks_pid:-}" ] || return 0
+  kill "$peaks_pid" 2>/dev/null; wait "$peaks_pid" 2>/dev/null || true; peaks_pid=
+  local peak; peak=$(cat "$peaks_file" 2>/dev/null || echo 0); rm -f "$peaks_file"
+  [ "${peak:-0}" -gt 0 ] || return 0
+  printf '{"at":"%s","ref":"%s","rc":%s,"anon_shmem":%s}\n' "$(date -u +%FT%TZ)" "$ref" "$1" "$peak" >> "$root/test-peaks.log"
+  echo "test part peak: anon+shmem $((peak >> 20))M (admission next time: max(peak x 1.3, floor))"
+}
+
 # -- slot: the first free one, else wait for any (fd 7 holds its lock for the whole run) --------------------------
 take_slot() {
   local i d
@@ -210,7 +261,7 @@ test_down() {
 }
 interrupted() {
   $running && docker restart -t 1 "$container" >/dev/null 2>&1 || true
-  $testing && test_down
+  $testing && { [ -z "${peaks_pid:-}" ] || kill "$peaks_pid" 2>/dev/null; test_down; }
   exit 130
 }
 trap interrupted INT TERM HUP PIPE
@@ -624,7 +675,7 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
       if om_needed; then om=true; om_bytes=$(om_need); echo "OpenMeter: started for this selection (openmeter_up)"; fi
     else echo "the branch has no kailo/ci/openmeter.sh: OpenMeter not started (its tests skip)"; fi
     [ $rc -ne 0 ] || python3 -I "$here/envguard.py" --config "$CONFIG" preflight --repo kailo-macro --stage dev-check \
-      --memory "$((test_need + om_bytes))" --hold-for $$ --containers "$(slot_container "$slot"),$tsvc-run" \
+      --memory "$((test_admit + om_bytes))" --hold-for $$ --containers "$(slot_container "$slot"),$tsvc-run" \
       --wait "$max_wait" || rc=$?
     if [ $rc -eq 0 ]; then
       testing=true
@@ -646,8 +697,10 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
       if ! { tests_up "$sdir/test-services.env" && tests_db; }; then
         echo "the test services or the test database did not come up (above)"; rc=1
       else
+        peaks_start
         test_run "$tsvc-run" "container:$tsvc-redis" "$sdir/test.env" "$sdir/test-services.env" -- \
           bash kailo/ci/steps.sh test || rc=$?
+        peaks_stop "$rc"
       fi
       tests_db_done
       test_down
