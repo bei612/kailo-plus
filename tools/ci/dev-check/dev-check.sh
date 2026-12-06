@@ -132,7 +132,7 @@ elif $affected && [ "$test_default" != false ]; then run_tests=true
 else run_tests=false; fi
 pg=kailo-dev-check-pg     # shared by the slots, like its network and databases
 net=kailo-dev-check
-tsvc=kailo-dev-check-t    # the test part's throwaway containers: one test part at a time on the node (test-part.lock)
+tsvc=                     # the test part's throwaway containers, per slot (set once the slot is taken)
 mkdir -p "$root" "$root/ids" "$root/dbs" "$(dirname "$heavy_lock")"
 slot_dir() { if [ "$1" -eq 0 ]; then echo "$root"; else echo "$root/slot-$1"; fi; }
 slot_container() { if [ "$1" -eq 0 ]; then echo kailo-dev-check; else echo "kailo-dev-check-$1"; fi; }
@@ -201,7 +201,7 @@ peaks_start() {
   ( local peak=0 now
     while sleep 10; do
       # shellcheck disable=SC2046
-      now=$(cgroup_anon_shmem $(docker ps --format '{{.Names}}' | grep "^$tsvc-") "$pg")
+      now=$(cgroup_anon_shmem $(docker ps --format '{{.Names}}' | grep "^$tsvc-") "$tpg")
       [ "$now" -le "$peak" ] || { peak=$now; echo "$peak" > "$peaks_file"; }
     done ) &
   peaks_pid=$!
@@ -241,6 +241,11 @@ if ! take_slot; then
   done
 fi
 sdir=$(slot_dir "$slot")
+# The test part runs beside the other slots' test parts: its services ($tsvc-*) and its PostgreSQL ($tpg, template1
+# carrying its last tree, the databases dctest and _sqlx_test_*) are the slot's own. 12-06: one node-wide test
+# PostgreSQL and service set made the slots' test parts queue behind each other on test-part.lock.
+tsvc=kailo-dev-check-t$slot
+tpg=kailo-dev-check-tpg-$slot
 src=$sdir/src
 target=$sdir/target
 container=$(slot_container "$slot")
@@ -627,30 +632,42 @@ tests_up() {  # writes the services' variables to $1
     "a CI run that does not start them: Keycloak (CI: authentication_service selected)$($om ||
     echo ", OpenMeter (kailo_metering, ai_usage, kailo_governance)"), microsandbox (agent_harness)"
 }
-# The shared PostgreSQL, used by one test part at a time (test-part.lock): a fresh database `dctest` from template1, which
+# The slot's test PostgreSQL ($tpg, started here on first use with the shared one's settings): a fresh database `dctest` from template1, which
 # carries the migrations of the last tree a test part used (reset when the tree differs; steps.sh test then migrates
 # the database and template1 exactly as in the CI, a no-op when they are current). The compile databases come from
 # template0 and are not touched.
+tpgq() { docker exec "$tpg" psql -U postgres -v ON_ERROR_STOP=1 -Atq "$@" 9>&- 7>&- 6>&- 5>&-; }
+tpg_up() {
+  if [ "$(docker inspect -f '{{index .Config.Labels "kailo.dev-check-pg"}}' "$tpg" 2>/dev/null)" != "$pg_want" ] ||
+     [ "$(docker inspect -f '{{.State.Running}}' "$tpg" 2>/dev/null)" != true ]; then
+    docker rm -f "$tpg" >/dev/null 2>&1 || true; rm -f "$sdir/template1.tree"
+    docker run -d --name "$tpg" --restart unless-stopped --network "$net" ${cgroup_parent:+--cgroup-parent "$cgroup_parent"} \
+      --label "kailo.dev-check-pg=$pg_want" --cpus 2 --memory "$pg_memory" --shm-size "$pg_shm" \
+      --tmpfs "$pg_data:size=$pg_tmpfs" -e POSTGRES_PASSWORD="$(cat "$root/pg.secret")" "$pg_image" "${pg_argv[@]}" >/dev/null
+  fi
+  for _ in $(seq 60); do docker exec "$tpg" pg_isready -U postgres >/dev/null 2>&1 && return 0; sleep 1; done
+  echo "the slot's test PostgreSQL ($tpg) did not become ready"; return 1
+}
 drop_test_dbs() {
   local d
-  for d in $(pgq -c "select datname from pg_database where datname = 'dctest' or left(datname, 11) = '_sqlx_test_'"); do
-    pgq -c "drop database if exists \"$d\" with (force)" || return 1
+  for d in $(tpgq -c "select datname from pg_database where datname = 'dctest' or left(datname, 11) = '_sqlx_test_'"); do
+    tpgq -c "drop database if exists \"$d\" with (force)" || return 1
   done
 }
 tests_db() {
-  drop_test_dbs || return 1
-  if [ "$(cat "$root/template1.tree" 2>/dev/null)" != "$mig_tree" ]; then
+  tpg_up && drop_test_dbs || return 1
+  if [ "$(cat "$sdir/template1.tree" 2>/dev/null)" != "$mig_tree" ]; then
     echo "template1: reset for migrations ${mig_tree:0:12} (steps.sh test migrates it)"
-    pgq -c "update pg_database set datistemplate = false where datname = 'template1'" \
+    tpgq -c "update pg_database set datistemplate = false where datname = 'template1'" \
       -c "drop database if exists template1 with (force)" \
       -c "create database template1 template template0 is_template true" || return 1
   fi
-  rm -f "$root/template1.tree"
-  pgq -c "create database dctest template template1"
+  rm -f "$sdir/template1.tree"
+  tpgq -c "create database dctest template template1"
 }
 tests_db_done() {
-  [ "$(pgq -d template1 -c "select count(*) from _sqlx_migrations where not success" 2>/dev/null)" != 0 ] ||
-    echo "$mig_tree" > "$root/template1.tree"
+  [ "$(tpgq -d template1 -c "select count(*) from _sqlx_migrations where not success" 2>/dev/null)" != 0 ] ||
+    echo "$mig_tree" > "$sdir/template1.tree"
   drop_test_dbs || true
 }
 if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
@@ -667,8 +684,6 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
     heavy_run || rc=$?
     # The test part's containers ($tsvc-*), the shared database `dctest`, the `_sqlx_test_` databases and template1
     # are node-wide: with the heavy lock shared, the slots' test parts still take turns on their own lock.
-    exec 6>>"$root/test-part.lock"
-    [ $rc -ne 0 ] || hold 6 "$root/test-part.lock" "kailo-dev-check $ref (test part)" || rc=$?
     # OpenMeter when the CI test step would start it for this selection; its containers' memory joins the preflight.
     om=false; om_bytes=0
     if om_load; then
@@ -690,7 +705,7 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
         echo CARGO_NET_GIT_FETCH_WITH_CLI=true; echo CARGO_BUILD_JOBS="$test_jobs"; echo CARGO_TERM_COLOR=never
         echo CARGO_INCREMENTAL=0; echo RUSTC_WRAPPER=sccache; echo SCCACHE_DIR=/cache/sccache
         echo SCCACHE_CACHE_SIZE="$sccache_size"; echo KAILO_AFFECTED=/src/.git/kailo-dev-affected
-        echo KAILO_BASE_FILE=/src/.git/kailo-dev-base; echo KAILO_SLOT=1; echo DATABASE_URL="$pg_url/dctest"
+        echo KAILO_BASE_FILE=/src/.git/kailo-dev-base; echo KAILO_SLOT=1; echo DATABASE_URL="postgres://postgres:$(cat "$root/pg.secret")@$tpg:5432/dctest"
       } > "$sdir/test.env"
       umask "$old_umask"
       rm -f "$src/.git/kailo-test-sandbox"
@@ -718,7 +733,6 @@ if $run_tests && [ ${#test_pkgs[@]} -gt 0 ]; then
     else
       record "nextest" "$rc" "$t0"
     fi
-    exec 6>&-
   fi
 fi
 

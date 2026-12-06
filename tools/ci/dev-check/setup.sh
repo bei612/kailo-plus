@@ -44,7 +44,7 @@ case "${1:-}" in
     done
     df -h "$ROOT" | tail -1 ;;
   remove)
-    docker ps -aq --filter name='^kailo-dev-check(-[0-9]+)?(-pg)?$' --filter name='^kailo-dev-check-t-' |
+    docker ps -aq --filter name='^kailo-dev-check(-[0-9]+)?(-pg)?$' --filter name='^kailo-dev-check-t-' --filter name='^kailo-dev-check-t[0-9]+-' --filter name='^kailo-dev-check-tpg-[0-9]+$' |
       xargs -r docker rm -f -v >/dev/null 2>&1 || true
     docker network rm kailo-dev-check >/dev/null 2>&1 || true ;;
   *) sed -n '2,9p' "$0" >&2; exit 2 ;;
