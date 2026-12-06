@@ -308,6 +308,30 @@ def mark_waiting(cfg, pid, need=0, what=None):
         os.replace(f"{path}.tmp", path)
 
 
+def lock_wait(cfg, pid, waiting):
+    """Flag `pid`'s existing reservation as waiting for a lock (or clear the flag once it holds the lock). A holder in
+    a lock's wait loop runs nothing, so it reserves nothing meanwhile, like a holder blocked in flock (lock_waiters).
+    Only a dev-check's writer-preference wait is a poll, invisible in /proc/locks: 12-06 a dev-check holding the heavy
+    lock shared waited for memory that two such yielding dev-checks reserved, while the verify they yielded to waited
+    for that dev-check's lock. No reservation yet: nothing to flag (the holder has not been admitted)."""
+    path = os.path.join(reservations_dir(cfg), f"{int(pid)}.json")
+    try:
+        with open(path, encoding="utf-8") as source:
+            item = json.load(source)
+    except (OSError, ValueError):
+        return False
+    if bool(item.get("waiting")) == bool(waiting):
+        return True
+    if waiting:
+        item["waiting"] = True
+    else:
+        item.pop("waiting", None)
+    with open(f"{path}.tmp", "w", encoding="utf-8") as sink:
+        json.dump(item, sink)
+    os.replace(f"{path}.tmp", path)
+    return True
+
+
 def drop(cfg, pid):
     """Remove `pid`'s reservation or waiting record (a worker that admitted its job: check.sh reserves from here)."""
     try:
@@ -753,6 +777,9 @@ def main():
     c.add_argument("--wait", type=float, default=0)
     s = sub.add_parser("sweep")
     s.add_argument("--dry-run", action="store_true")
+    w = sub.add_parser("lockwait", help="flag the holder's reservation as waiting for a lock (--off: holds it now)")
+    w.add_argument("--hold-for", type=int, required=True)
+    w.add_argument("--off", action="store_true")
     k = sub.add_parser("classify")
     k.add_argument("log")
     k.add_argument("--since", type=int, default=0)
@@ -774,6 +801,9 @@ def main():
         return EX_OK if request_cleanup(cfg, "manual", a.wait, say) or not a.wait else EX_TEMPFAIL
     if a.cmd == "sweep":
         sweep(cfg, a.dry_run, say)
+        return EX_OK
+    if a.cmd == "lockwait":
+        lock_wait(cfg, a.hold_for, not a.off)
         return EX_OK
     if a.cmd == "classify":
         found = classify(read_tail(a.log, a.since))

@@ -137,7 +137,10 @@ writer_waiting() {  # writer_waiting <lock file>
 }
 hold() {  # hold <fd> <lock file> <what> [-s]: take the lock (shared with -s), waiting up to max_wait seconds and saying for whom
   local fd=$1 lock=$2 what=$3 mode=${4:-} waited=0 holder
+  # While it waits, its reservation does not count (envguard lock_wait): it runs nothing, and what it waits for may be
+  # the very job its reservation keeps out.
   if [ "$mode" = -s ] && writer_waiting "$lock"; then
+    lock_wait on
     say "waiting: an exclusive request (release or image build) is queued on $(basename "$lock"); it goes first"
     while writer_waiting "$lock"; do
       sleep 15; waited=$((waited + 15))
@@ -146,6 +149,7 @@ hold() {  # hold <fd> <lock file> <what> [-s]: take the lock (shared with -s), w
   fi
   if ! flock $mode -n "$fd"; then
     holder=$(cat "$lock.holder" 2>/dev/null || echo unknown)
+    lock_wait on
     say "waiting for $(basename "$lock") (held by: $holder)"
     until flock $mode -w 60 "$fd"; do
       waited=$((waited + 60))
@@ -154,6 +158,11 @@ hold() {  # hold <fd> <lock file> <what> [-s]: take the lock (shared with -s), w
     done
   fi
   printf '%s pid=%s since=%s\n' "$what" "$$" "$(date -u +%FT%TZ)" > "$lock.holder" 2>/dev/null || true
+  lock_wait off
+}
+lock_wait() {  # lock_wait on|off: see hold
+  local off=; [ "$1" = off ] && off=--off
+  python3 -I "$here/envguard.py" --config "$CONFIG" lockwait --hold-for $$ $off >/dev/null 2>&1 || true
 }
 # -- slot: the first free one, else wait for any (fd 7 holds its lock for the whole run) --------------------------
 take_slot() {

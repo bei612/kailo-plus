@@ -52,6 +52,18 @@ class Classify(unittest.TestCase):
                           ("envguard: still short: memory headroom 3.0G < 24.0G", "no-room")]:
             self.assertTrue((envguard.classify(text) or "").startswith(sig), text)
 
+    def test_lock_wait_flags_only_an_existing_reservation(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg = dict(queue=root)
+            folder = envguard.reservations_dir(cfg)
+            self.assertFalse(envguard.lock_wait(cfg, os.getpid(), True))      # not admitted yet: nothing to flag
+            self.assertFalse(os.path.exists(os.path.join(folder, f"{os.getpid()}.json")))
+            envguard.reserve(cfg, os.getpid(), 12 << 30, containers=["kailo-dev-check"], what="dev-check:")
+            self.assertTrue(envguard.lock_wait(cfg, os.getpid(), True))
+            self.assertTrue(envguard.reservations(cfg)[0]["waiting"])
+            self.assertTrue(envguard.lock_wait(cfg, os.getpid(), False))
+            self.assertNotIn("waiting", envguard.reservations(cfg)[0])
+
     def test_live_ooms_do_not_count(self):
         with tempfile.TemporaryDirectory() as root:
             live = os.path.join(root, "kailo-prod.slice")
