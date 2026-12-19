@@ -26,13 +26,14 @@ services:
       VERDACCIO_PORT: ${NPM_CACHE_PORT:-55002}
       VERDACCIO_PROTOCOL: http
       # The node has no IPv6 route: try IPv4 first instead of timing out on AAAA records (crashed Verdaccio under load).
-      NODE_OPTIONS: --dns-result-order=ipv4first
+      # A 2 GiB V8 heap within a 3 GiB limit (2026-12-17, CI-CD 手册「Verdaccio 内存」).
+      NODE_OPTIONS: --dns-result-order=ipv4first --max-old-space-size=2048
     volumes:
       - ./verdaccio.yaml:/verdaccio/conf/config.yaml:ro
       - ${DEP_CACHE_DATA:-/volumes/data/kailo/capacity/dep-cache}/npm:/verdaccio/storage
     tmpfs: [/tmp]
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: 3g
+    memswap_limit: 3g
     cpus: 2.0
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://${DEP_CACHE_BIND:-10.239.0.1}:${NPM_CACHE_PORT:-55002}/-/ping"]
