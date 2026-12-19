@@ -25,6 +25,10 @@
 #                             固定版本下载（FILES_HOSTS 列出的站点，GitHub 的跳转由缓存跟随）。数据在 4T：$DEP_CACHE_DATA/files
 #   FILES_DEBIAN_UPSTREAM     Debian 上游（默认 https://mirrors.tuna.tsinghua.edu.cn/debian/）
 #   FILES_SECURITY_UPSTREAM   Debian 安全更新上游（默认 https://mirrors.tuna.tsinghua.edu.cn/debian-security/）
+#   FILES_MAVEN_UPSTREAM      Maven Central 上游，缓存以 /repo1.maven.org/maven2/<path> 提供（默认
+#                             https://maven.aliyun.com/repository/central/：2026-12-19 节点到 repo1.maven.org / repo.maven.apache.org
+#                             的 TLS 握手被重置（SSL_ERROR_SYSCALL，持续），Android 构建的 Gradle 依赖取不到；阿里云的 central 仓库
+#                             是 Maven Central 的代理，内容由构建自己校验：Gradle dependency verification、镜像构建的固定 sha256）
 #   FILES_HOSTS               可经缓存下载的站点（空格分隔；默认见下方 FILES_HOSTS）
 #   SCCACHE_CACHE_PORT        镜像构建共享 Rust 编译缓存端口（默认 55010）：sccache 的 WebDAV 后端（Apache mod_dav），数据在 4T：
 #                             $DEP_CACHE_DATA/sccache，容量由 hot-retention 管理
@@ -74,6 +78,7 @@ HF_CACHE_PORT=${HF_CACHE_PORT:-55012}
 HF_UPSTREAM=${HF_UPSTREAM:-https://hf-mirror.com}
 FILES_DEBIAN_UPSTREAM=${FILES_DEBIAN_UPSTREAM:-https://mirrors.tuna.tsinghua.edu.cn/debian/}
 FILES_SECURITY_UPSTREAM=${FILES_SECURITY_UPSTREAM:-https://mirrors.tuna.tsinghua.edu.cn/debian-security/}
+FILES_MAVEN_UPSTREAM=${FILES_MAVEN_UPSTREAM:-https://maven.aliyun.com/repository/central/}
 # The hosts the image builds download pinned files from (kailo-macro kailo/deploy/images/files-mirror.sh keeps the same
 # list), plus the hosts GitHub redirects release and archive downloads to; api.github.com serves the repository
 # tarballs bun installs github: dependencies from (GITHUB_API_URL). dl.google.com, plugins.gradle.org and jitpack.io
@@ -134,16 +139,17 @@ PY
   mv "$DEP_CACHE_RUNTIME/crates-nginx.conf.tmp" "$DEP_CACHE_RUNTIME/crates-nginx.conf"
   # file cache: nginx.conf from the template with the configured port, upstreams and hosts.
   python3 -I - "$here/files-nginx.conf" "$DEP_CACHE_RUNTIME/files-nginx.conf.tmp" "$FILES_CACHE_PORT" \
-    "$FILES_DEBIAN_UPSTREAM" "$FILES_SECURITY_UPSTREAM" "$resolver" "$DEP_CACHE_BIND" $FILES_HOSTS <<'PY'
+    "$FILES_DEBIAN_UPSTREAM" "$FILES_SECURITY_UPSTREAM" "$FILES_MAVEN_UPSTREAM" "$resolver" "$DEP_CACHE_BIND" $FILES_HOSTS <<'PY'
 import re, sys
-src, dst, port, debian, security, resolver, bind, *hosts = sys.argv[1:]
-for url in (debian, security):
+src, dst, port, debian, security, maven, resolver, bind, *hosts = sys.argv[1:]
+for url in (debian, security, maven):
     if not re.fullmatch(r"https://[^\s;'\"]+/", url):
-        sys.exit("FILES_DEBIAN_UPSTREAM / FILES_SECURITY_UPSTREAM must be https:// URLs ending in /")
+        sys.exit("FILES_DEBIAN_UPSTREAM / FILES_SECURITY_UPSTREAM / FILES_MAVEN_UPSTREAM must be https:// URLs ending in /")
 if not hosts or any(not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", h) for h in hosts):
     sys.exit("FILES_HOSTS must list host names")
 text = open(src).read()
 for key, value in (("@BIND@", bind), ("@PORT@", port), ("@DEBIAN_UPSTREAM@", debian), ("@SECURITY_UPSTREAM@", security),
+                   ("@MAVEN_UPSTREAM@", maven),
                    ("@RESOLVER@", resolver), ("@FILE_HOSTS_RE@", "|".join(re.escape(h) for h in hosts)),
                    ("@INDEX_MAX@", "5g"), ("@FILES_MAX@", "200g")):
     text = text.replace(key, value)

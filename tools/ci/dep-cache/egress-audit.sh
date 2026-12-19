@@ -22,6 +22,7 @@ t objects.githubusercontent.com https://objects.githubusercontent.com/
 t release-assets https://release-assets.githubusercontent.com/
 t github-release-dl https://github.com/astral-sh/uv/releases/download/0.9.7/uv-x86_64-unknown-linux-gnu.tar.gz.sha256 -L
 t repo1.maven.org https://repo1.maven.org/maven2/
+t aliyun-maven-central https://maven.aliyun.com/repository/central/javax/annotation/javax.annotation-api/1.3.2/javax.annotation-api-1.3.2.pom
 t static.rust-lang.org https://static.rust-lang.org/dist/channel-rust-stable.toml.sha256
 t nodejs.org https://nodejs.org/dist/index.json
 t artifacts.opensearch.org https://artifacts.opensearch.org/
@@ -41,6 +42,7 @@ t crates-index http://10.239.0.1:55007/index/se/rd/serde --noproxy '*'
 t crates-file http://10.239.0.1:55007/crates/serde/1.0.200.crate --noproxy '*'
 t files-debian http://10.239.0.1:55008/debian/dists/bookworm/Release --noproxy '*'
 t files-github http://10.239.0.1:55008/github.com/astral-sh/uv/releases/download/0.9.7/uv-x86_64-unknown-linux-gnu.tar.gz.sha256 --noproxy '*'
+t files-maven-central http://10.239.0.1:55008/repo1.maven.org/maven2/javax/annotation/javax.annotation-api/1.3.2/javax.annotation-api-1.3.2.pom --noproxy '*'
 t files-google-maven http://10.239.0.1:55008/dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.11.0/gradle-8.11.0.pom --noproxy '*'
 t pypi-cache http://10.239.0.1:55011/index/attrs/ --noproxy '*'
 t torch-cache http://10.239.0.1:55013/index/torch/ --noproxy '*'
