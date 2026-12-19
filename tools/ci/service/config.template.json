@@ -130,8 +130,15 @@
       "stages": [
         "fetch",
         "check-step",
-        "gen"
+        "gen",
+        "build"
       ],
+      "build_targets": {
+        "desktop-linux": {"command": ["kailo/ci/build.sh", "desktop-linux"]},
+        "desktop-windows": {"command": ["kailo/ci/build.sh", "desktop-windows"]},
+        "android": {"command": ["kailo/ci/build.sh", "android"]},
+        "android-sdk": {"command": ["kailo/ci/build.sh", "android-sdk"]}
+      },
       "check_steps": [
         "cargo",
         "web",
@@ -180,7 +187,12 @@
         "CHECK_RELEASE_MEMORY": "32g",
         "CHECK_RELEASE_CAP_GB": "40",
         "CHECK_DEPLOY_ENV": "/volumes/kailo/deploy/kailo/kailo.env",
-        "CHECK_GIT_MIRROR_SYNC": "/volumes/kailo/apps/tools/ci/dep-cache/git-mirror.sh"
+        "CHECK_GIT_MIRROR_SYNC": "/volumes/kailo/apps/tools/ci/dep-cache/git-mirror.sh",
+        "CHECK_NATIVE_SIGNING_DIR": "/volumes/kailo/deploy/kailo/run-secrets",
+        "CHECK_ANDROID_SDK": "/var/lib/kailo-ci/android-sdk",
+        "CHECK_NATIVE_OFFLINE": "1",
+        "CHECK_GIT_MIRROR": "git://10.239.0.1:55009/",
+        "CHECK_FILES_MIRROR": "http://10.239.0.1:55008"
       },
       "concurrency": 2,
       "min_job_free_bytes": 25769803776

@@ -721,16 +721,28 @@ class Worker:
     def stage_build(self, job):
         self.fetch(job)
         self.require_reachable(job, main_only=True)
-        targets = self.cfg.get("build_targets") or {}
+        # The job's repository's targets (repo_config: the top-level build_targets for the default repository, its own
+        # build_targets for the others; submit() validated the names against the same view).
+        targets = self.rc["build_targets"]
         artifacts = os.path.join(self.cfg.get("artifacts", "/var/lib/kailo-ci/artifacts"), job.id)
         os.makedirs(os.path.join(artifacts, "dist"), exist_ok=True)
         diffs = []
         for target in job.status["targets"]:
             spec = targets.get(target, {}) if isinstance(targets, dict) else {}
             work = self.checkout(job, os.path.join(job.tmp, f"apps-{target}"))
-            command = spec.get("command") or (["tools/release.sh"] if target == "core-worker"
-                                              else ["tools/build-upstream.sh", target])
-            job.run(["bash", *command], cwd=work, env=spec.get("environment"), label=f"build {target}")
+            env = dict(spec.get("environment") or {})
+            if self.rc["default"]:
+                command = spec.get("command") or (["tools/release.sh"] if target == "core-worker"
+                                                  else ["tools/build-upstream.sh", target])
+            else:
+                # Other repositories own their build entries (e.g. kailo-macro kailo/ci/build.sh <target>), registered
+                # as build_targets.<target>.command, and run them with the same contract as their check steps
+                # (check_env: slot, job, repository and the resource preflight check.sh honours).
+                command = spec.get("command")
+                if not command:
+                    raise CIError(f"仓库 {self.rc['name']} 的构建目标 {target} 未登记 command")
+                env = {**self.check_env(job), **env}
+            job.run(["bash", *command], cwd=work, env=env, label=f"build {target}")
             job.say("BUILD WORKTREE STATUS")
             status = job.output(["git", "-C", work, "status", "--porcelain"])
             job.say(status or "(clean)")

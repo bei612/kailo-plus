@@ -76,8 +76,10 @@ FILES_DEBIAN_UPSTREAM=${FILES_DEBIAN_UPSTREAM:-https://mirrors.tuna.tsinghua.edu
 FILES_SECURITY_UPSTREAM=${FILES_SECURITY_UPSTREAM:-https://mirrors.tuna.tsinghua.edu.cn/debian-security/}
 # The hosts the image builds download pinned files from (kailo-macro kailo/deploy/images/files-mirror.sh keeps the same
 # list), plus the hosts GitHub redirects release and archive downloads to; api.github.com serves the repository
-# tarballs bun installs github: dependencies from (GITHUB_API_URL).
-FILES_HOSTS=${FILES_HOSTS:-github.com api.github.com objects.githubusercontent.com release-assets.githubusercontent.com codeload.github.com repo1.maven.org static.rust-lang.org nodejs.org artifacts.opensearch.org}
+# tarballs bun installs github: dependencies from (GITHUB_API_URL). dl.google.com, plugins.gradle.org and jitpack.io
+# serve the native app builds (kailo-macro kailo/ci/steps.sh `native`, CHECK_NATIVE_OFFLINE): the Android command-line
+# tools and, through kailo/ci/build/gradle-mirror.init.gradle.kts, every Maven repository of the Android build.
+FILES_HOSTS=${FILES_HOSTS:-github.com api.github.com objects.githubusercontent.com release-assets.githubusercontent.com codeload.github.com repo1.maven.org static.rust-lang.org nodejs.org artifacts.opensearch.org dl.google.com plugins.gradle.org jitpack.io}
 
 die() { printf 'dep-cache: %s\n' "$*" >&2; exit 2; }
 
