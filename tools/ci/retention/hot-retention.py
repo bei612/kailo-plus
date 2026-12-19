@@ -156,7 +156,23 @@ def container_paths():
                 found += json.loads(one.stdout)
     else:
         found = json.loads(r.stdout)
-    return {m["Source"] for c in found for m in c.get("Mounts") or [] if m.get("Source")}
+    return {path for c in found for path in mount_paths(c.get("Mounts") or [])}
+
+
+def mount_paths(mounts):
+    """一个容器的挂载在宿主上占用的路径：各挂载的来源，以及嵌套挂载的挂载点。一个挂载的目的路径落在另一个 bind 挂载之内
+    （检查容器的 /cache/target 在 /cache 之内）时，宿主上对应的位置（外层来源 + 相对路径）是它的挂载点：在宿主上删掉它，
+    内核（3.18 起）会把其他挂载命名空间里挂在它上面的挂载一并卸掉。12-13 本程序把机械盘 check-cache/kailo-macro/target
+    当作闲置子项删除，正在运行的 verify 的 /cache/target（NVMe 的 check-target）随之消失，测试二进制在运行中丢失。"""
+    paths = {m["Source"] for m in mounts if m.get("Source")}
+    binds = [(m["Destination"].rstrip("/") or "/", m["Source"]) for m in mounts
+             if m.get("Type") == "bind" and m.get("Source") and m.get("Destination")]
+    for m in mounts:
+        dest = (m.get("Destination") or "").rstrip("/")
+        for outer, source in binds:
+            if dest != outer and dest.startswith(outer.rstrip("/") + "/"):
+                paths.add(os.path.join(source, os.path.relpath(dest, outer)))
+    return paths
 
 
 def active_jobs(ci_config):
@@ -352,9 +368,12 @@ def superseded_images(images, used, *, prefixes, keep_newest, min_age, now):
 
 
 def prune_superseded_images(policy, report, dry_run, now=None):
-    """policy.superseded_images: each deploy builds a new tag of every kailo/* image (and check images a new tag per
-    check.Dockerfile), and nothing removed the old ones (2026-11-20: 23G of superseded tags on the NVMe). Only the
-    dockerd that DOCKER_HOST names (the unit pins the Kailo dockerd); docker unreadable = nothing removed."""
+    """policy.superseded_images: check images get a new tag per check.Dockerfile, and nothing removed the old ones
+    (2026-11-20: 23G of superseded tags on the NVMe). Only the dockerd that DOCKER_HOST names (the unit pins the Kailo
+    dockerd); docker unreadable = nothing removed. The deployment's kailo/* images are not this program's: up.sh keeps the
+    current and previous release and drops the rest once the release registry holds them (release_images). An image's
+    Created is when its content was first built, so a cache-hit rebuild during a deployment looks a day old here
+    (2026-12-19: kailo/sync-service removed between its build and the deployment's start)."""
     spec = policy.get("superseded_images")
     if not spec:
         return

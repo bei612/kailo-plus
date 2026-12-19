@@ -292,6 +292,22 @@ class SupersededImages(unittest.TestCase):
                          ["kailo/x:2"])
 
 
+    def test_the_deployments_images_are_not_this_programs(self):
+        with open(os.path.join(os.path.dirname(__file__), "policy.json")) as f:
+            prefixes = json.load(f)["superseded_images"]["prefixes"]
+        self.assertNotIn("kailo/", prefixes)
+        self.assertFalse(any("kailo/".startswith(p) or p.startswith("kailo/") for p in prefixes))
+
+
+class MountPaths(unittest.TestCase):
+    def test_a_nested_mount_point_is_held_on_the_host(self):
+        mounts = [dict(Type="bind", Source="/hdd/check-cache", Destination="/cache"),
+                  dict(Type="bind", Source="/nvme/check-target", Destination="/cache/target"),
+                  dict(Type="volume", Source="/var/lib/docker/volumes/v/_data", Destination="/data")]
+        self.assertEqual(hr.mount_paths(mounts), {"/hdd/check-cache", "/nvme/check-target",
+                                                 "/var/lib/docker/volumes/v/_data", "/hdd/check-cache/target"})
+
+
 class Trim(unittest.TestCase):
     """policy.trim：loop 镜像上的文件系统在删除后立即 fstrim，报告镜像实占的减少量（2026-11-28 ci-fs 镜像 144G 卡住准入）。"""
 
