@@ -150,7 +150,8 @@
         "verify",
         "full",
         "infra-smoke",
-        "release"
+        "release",
+        "native"
       ],
       "postgres_steps": [
         "migrate",
