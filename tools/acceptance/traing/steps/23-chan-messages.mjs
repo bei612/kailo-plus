@@ -3,7 +3,7 @@
 // action is done in the web (the message toolbar, Message/ActionMenu.tsx) and read back through the messages API
 // (crates/messages: /dss/messages/channel/{cid}), and the other person sees it. Only this step's messages are read
 // (found by a one-time marker), so other steps posting into the channel meanwhile do not matter.
-import { compose, composing, findMessage, hoverMessage, messageAction, messages, openChannel, thread, token, waitMessage } from '../lib/collab.mjs';
+import { compose, composer, composing, findMessage, hoverMessage, messageAction, messages, openChannel, thread, token, waitMessage } from '../lib/collab.mjs';
 
 export default {
   id: '23-chan-messages',
@@ -33,7 +33,7 @@ export default {
       const replyBox = b.locator(`[data-input-id="thread-reply-input-${root.id}"] div[role="textbox"][contenteditable="true"]`).first();
       const inline = await replyBox.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
       // With the unified input (touch, or the flag on) the reply goes through the main composer in reply mode.
-      await compose(h, 'bob', inline ? replyBox : b.locator('div[role="textbox"][contenteditable="true"]').last(), [replyText]);
+      await compose(h, 'bob', inline ? replyBox : composer(b, cid).scoped.first(), [replyText]);
     });
     await h.shot(b, 'thread-reply');
     let th = await thread(h, 'bob', cid, root.id);

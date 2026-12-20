@@ -152,10 +152,13 @@ export async function thread(h, user, cid, rootId) {
   return { status: r.status, root: r.body?.root, replies: Array.isArray(r.body?.replies) ? r.body.replies : [] };
 }
 
-/** The channel composer of `page` (Input/Root.tsx data-input-id="channel-input-<cid>"), or the page's last one. */
+/**
+ * The channel composer of `page` (Input/Root.tsx data-input-id="channel-input-<cid>"), or the page's last channel
+ * composer. Never the page's last textbox: a reply box or the header's inline rename field can come after it.
+ */
 export function composer(page, cid) {
   const scoped = page.locator(`[data-input-id="channel-input-${cid}"] div[role="textbox"][contenteditable="true"]`);
-  return { scoped, any: page.locator('div[role="textbox"][contenteditable="true"]').last() };
+  return { scoped, any: page.locator('[data-input-id^="channel-input-"] div[role="textbox"][contenteditable="true"]').last() };
 }
 
 /** Open the channel `cid` on its messages tab with its composer ready; returns the composer. */

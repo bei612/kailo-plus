@@ -94,9 +94,34 @@ export async function newDoc(h, page, title, body) {
   return { url: page.url(), id };
 }
 
+/**
+ * The message composer of the channel at `chanUrl` (Input/Root.tsx `data-input-id="channel-input-<cid>"`). Never the
+ * page's last textbox: a thread's reply box, the header's inline rename field or another editor can come after it
+ * (s6acc: a message typed into the rename field became the channel's name).
+ */
+export function channelComposer(p, chanUrl) {
+  const cid = chanUrl.match(/\/channels\/([0-9a-f-]{36})/)?.[1];
+  if (!cid) throw new Error(`not a channel URL: ${chanUrl}`);
+  return { cid, box: p.locator(`[data-input-id="channel-input-${cid}"] div[role="textbox"][contenteditable="true"]`).first() };
+}
+
+/** Whether a message with `msg`'s text (mentions aside, whitespace ignored) is among the channel's latest. */
+async function landed(h, user, cid, msg) {
+  const squash = (text) => String(text ?? '').replace(/@\S+/g, '').replace(/\s+/g, '');
+  const tail = squash(msg).slice(-16);
+  const selection = encodeURIComponent(JSON.stringify({ limit: 20 }));
+  for (let i = 0; i < 8; i++) {
+    const r = await h.api(user, 'GET', `/dss/messages/channel/${cid}?selection=${selection}`);
+    const items = (r.body?.items ?? []).map((item) => item.message ?? item);
+    if (items.some((m) => squash(m.content).includes(tail))) return true;
+    await h.sleep(1500);
+  }
+  return false;
+}
+
 export async function say(h, user, chanUrl, msg) {
   const p = h.u(user).page;
-  const box = p.locator('div[role="textbox"][contenteditable="true"]').last();
+  const { cid, box } = channelComposer(p, chanUrl);
   // As the person's only composer meanwhile (see askTurn: their pages share the channel's stored draft).
   await holding(h, `draft:${user}`, async () => {
     // On the channel's other tabs (参与者 etc.) the URL still starts with the channel URL but there is no composer.
@@ -105,8 +130,9 @@ export async function say(h, user, chanUrl, msg) {
       if (!(await box.isVisible().catch(() => false))) { await channelTab(p, 'messages').catch(() => {}); await p.waitForTimeout(3000); }
     }
     await box.click(); await box.pressSequentially(msg, { delay: 15 }); await p.waitForTimeout(500);
-    await p.keyboard.press('Enter'); await p.waitForTimeout(2500);
+    await box.press('Enter'); await p.waitForTimeout(2500);
   });
+  if (!(await landed(h, user, cid, msg))) throw new Error(`the message did not reach the channel: ${msg.slice(0, 60)}`);
 }
 
 /**
@@ -190,7 +216,7 @@ async function askTurn(h, user, chanUrl, agent, msg, label, okRe, maxS) {
   let t0 = 0;
   const composed = await holding(h, `draft:${user}`, async () => {
     await p.goto(chanUrl, { waitUntil: 'load' }); await p.waitForTimeout(5000);
-    const box = p.locator('div[role="textbox"][contenteditable="true"]').last();
+    const { box } = channelComposer(p, chanUrl);
     let menuOk = false;
     for (let attempt = 0; attempt < 4 && !menuOk; attempt++) {
       await box.click(); await p.keyboard.press('Control+a'); await p.keyboard.press('Backspace'); await p.waitForTimeout(400);
